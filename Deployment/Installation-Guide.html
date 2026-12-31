@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VSOL SNMP Collector - Installation Guide</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  body { font-family: "Segoe UI", Arial, sans-serif; font-size: 10.5pt; color: #1b1b1b; line-height: 1.45; }
+  h1 { font-size: 22pt; margin: 0 0 4px; color: #0b3d6e; }
+  h2 { font-size: 14pt; color: #0b3d6e; border-bottom: 2px solid #0b3d6e; padding-bottom: 3px; margin-top: 26px; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 16px 0 6px; page-break-after: avoid; }
+  p, li { margin: 4px 0; }
+  .sub { color: #555; margin-bottom: 18px; }
+  pre { background: #f3f5f8; border: 1px solid #d5dbe3; border-left: 4px solid #0b3d6e; padding: 8px 10px; font-family: Consolas, "Courier New", monospace; font-size: 9pt; white-space: pre-wrap; word-break: break-all; page-break-inside: avoid; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 9.5pt; background: #f3f5f8; padding: 0 3px; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 9.5pt; page-break-inside: avoid; }
+  th, td { border: 1px solid #c9d1db; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: #e6ecf3; }
+  .note { background: #fff8e1; border: 1px solid #f0d58a; padding: 8px 10px; margin: 10px 0; page-break-inside: avoid; }
+  .warn { background: #fdecea; border: 1px solid #f1b0a8; padding: 8px 10px; margin: 10px 0; page-break-inside: avoid; }
+  .toc li { margin: 2px 0; }
+  .check li { list-style: none; }
+  .check li::before { content: "\2610  "; }
+</style>
+</head>
+<body>
+
+<h1>VSOL SNMP Collector</h1>
+<div class="sub">Installation guide: publish, configure and run the collector as a Windows Service<br>
+Target: VSOL V1600GT OLT 192.168.111.201 &nbsp;|&nbsp; Database: SNMPDB on 192.168.7.52</div>
+
+<div class="warn"><b>Confidential.</b> This guide contains no passwords. Wherever you see <code>&lt;...&gt;</code>, fill in the real
+value on the server only. Never send the filled-in files by e-mail or commit them to git.</div>
+
+<h2>Contents</h2>
+<ol class="toc">
+  <li>What gets installed</li>
+  <li>Requirements</li>
+  <li>Database setup (one time)</li>
+  <li>Publish the collector</li>
+  <li>Copy to the server</li>
+  <li>Configure: the two appsettings files</li>
+  <li>Test run in a console</li>
+  <li>Install the Windows Service</li>
+  <li>Set folder permissions</li>
+  <li>Start and verify</li>
+  <li>Daily operation</li>
+  <li>Updating to a new version</li>
+  <li>Removing the service</li>
+  <li>Troubleshooting</li>
+  <li>Adding another OLT</li>
+  <li>Running on the development PC (user-secrets)</li>
+  <li>Installation checklist</li>
+</ol>
+
+<h2>1. What gets installed</h2>
+<p>The collector (<code>VSOL.SNMP.Worker.exe</code>) polls one OLT over SNMP v2c (read-only) every 5 minutes and saves
+OLT, PON port and ONU data (status, Rx/Tx optical power and more) into SQL Server. One service polls one OLT.</p>
+<table>
+  <tr><th>Item</th><th>Value used in this guide</th></tr>
+  <tr><td>Install folder</td><td><code>C:\Services\VSOL-SNMP\olt-192-168-111-201</code></td></tr>
+  <tr><td>Windows Service name</td><td><code>VSOL-SNMP-olt-192-168-111-201</code></td></tr>
+  <tr><td>Service account</td><td><code>NT SERVICE\VSOL-SNMP-olt-192-168-111-201</code> (virtual account, no password)</td></tr>
+  <tr><td>Settings files</td><td><code>appsettings.json</code> (normal settings) and <code>appsettings.Production.json</code> (secrets)</td></tr>
+  <tr><td>Log files</td><td><code>&lt;install folder&gt;\logs\vsol-v1600gt-192-168-111-201-&lt;yyyyMMdd&gt;.log</code> (one per day, 30 kept)</td></tr>
+  <tr><td>SQL login for the collector</td><td><code>svc_vsol_snmp_collector</code> (role <code>SnmpCollector</code>)</td></tr>
+</table>
+
+<h2>2. Requirements</h2>
+<table>
+  <tr><th>What</th><th>Details</th></tr>
+  <tr><td>Server OS</td><td>Windows Server 2016 or newer, or Windows 10/11, 64-bit</td></tr>
+  <tr><td>.NET</td><td>Not needed on the server when you publish self-contained (step 4). Needed on the dev PC: .NET 9 SDK</td></tr>
+  <tr><td>Network to OLT</td><td>UDP 161 from the server to 192.168.111.201</td></tr>
+  <tr><td>Network to SQL</td><td>TCP 1433 from the server to 192.168.7.52</td></tr>
+  <tr><td>OLT</td><td>A read-only SNMP v2c community configured on the OLT</td></tr>
+  <tr><td>Rights</td><td>Local administrator on the server; SQL Server sysadmin (or securityadmin + db_owner) for step 3</td></tr>
+</table>
+<p>Quick network check from the server:</p>
+<pre><code>Test-NetConnection 192.168.7.52 -Port 1433        # should say TcpTestSucceeded : True
+Test-Connection 192.168.111.201 -Count 2          # ping the OLT (UDP 161 cannot be tested this way)</code></pre>
+
+<h2>3. Database setup (one time)</h2>
+<h3>3.1 Deploy the tables, views, procedures and roles</h3>
+<p>Already done on SNMPDB. Re-run it after upgrades; it is safe to run many times and never deletes data.
+Run from the solution folder on the dev PC, with an admin or db_owner connection string:</p>
+<pre><code>cd C:\temp\VSOL-SNMP-Discovery\VSOL.SNMP.Discovery
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Database\Deployment\Deploy-Database.ps1 -ConnectionString "&lt;admin connection string&gt;"</code></pre>
+<p>Without <code>-ConnectionString</code> the script uses the dev connection string from user-secrets.</p>
+
+<h3>3.2 Create the collector login</h3>
+<p>Open <code>Database\Deployment\Create-Logins.template.sql</code> in SSMS, replace both <code>&lt;strong password&gt;</code>
+placeholders, run it as a SQL administrator, and do <b>not</b> save the file with the passwords in it. It creates:</p>
+<table>
+  <tr><th>Login</th><th>Role</th><th>Can do</th></tr>
+  <tr><td><code>svc_vsol_snmp_collector</code></td><td>SnmpCollector</td><td>Run the collector stored procedures only</td></tr>
+  <tr><td><code>svc_vsol_snmp_web</code></td><td>SnmpWebReader</td><td>Read the views (for your web application)</td></tr>
+</table>
+<div class="note">Use <code>svc_vsol_snmp_collector</code> in production, not <code>ai_user</code>. <code>ai_user</code> is db_owner
+and can change or delete everything.</div>
+
+<h2>4. Publish the collector (dev PC)</h2>
+<pre><code>cd C:\temp\VSOL-SNMP-Discovery\VSOL.SNMP.Discovery
+dotnet test VSOL.SNMP.Discovery.sln
+dotnet publish .\VSOL.SNMP.Worker -c Release -r win-x64 --self-contained -o C:\temp\VSOL-publish</code></pre>
+<p>All tests should pass before publishing. <code>--self-contained</code> bundles .NET, so nothing extra is installed on the server.
+The output folder contains <code>VSOL.SNMP.Worker.exe</code> and <code>appsettings.json</code>.</p>
+
+<h2>5. Copy to the server</h2>
+<p>Copy the whole <code>C:\temp\VSOL-publish</code> folder to the server as:</p>
+<pre><code>C:\Services\VSOL-SNMP\olt-192-168-111-201\</code></pre>
+
+<h2>6. Configure: the two appsettings files</h2>
+<p>Both files live next to <code>VSOL.SNMP.Worker.exe</code>. The collector reads <code>appsettings.json</code> first, then
+<code>appsettings.Production.json</code>. A value in the Production file replaces the same value in
+<code>appsettings.json</code>. A service runs as "Production" by default, so nothing else needs to be set.</p>
+
+<table>
+  <tr><th>File</th><th>Holds</th><th>Comes from</th><th>In git?</th></tr>
+  <tr><td><code>appsettings.json</code></td><td>Normal settings: poll interval, OID mappings, retention, alerts, logging</td><td>The publish output</td><td>Yes</td></tr>
+  <tr><td><code>appsettings.Production.json</code></td><td>Secrets: OLT IP, SNMP community, SQL connection string</td><td>You create it on the server</td><td><b>Never</b></td></tr>
+</table>
+
+<h3>6.1 Create appsettings.Production.json</h3>
+<p>Create <code>C:\Services\VSOL-SNMP\olt-192-168-111-201\appsettings.Production.json</code> in Notepad:</p>
+<pre><code>{
+  "Snmp": {
+    "TargetIp": "192.168.111.201",
+    "Community": "&lt;read-only community&gt;"
+  },
+  "ConnectionStrings": {
+    "SnmpDb": "Server=192.168.7.52;Database=SNMPDB;User Id=svc_vsol_snmp_collector;Password=&lt;password&gt;;TrustServerCertificate=True"
+  }
+}</code></pre>
+<ul>
+  <li>Save it as UTF-8 and make sure Notepad did not add <code>.txt</code> to the name.</li>
+  <li>If the password contains <code>"</code> or <code>\</code>, write them as <code>\"</code> and <code>\\</code> (JSON rules).</li>
+  <li><code>TrustServerCertificate=True</code> is needed when SQL Server uses its own self-signed certificate. Use the same options as your working dev connection string.</li>
+</ul>
+
+<h3>6.2 Settings in appsettings.json you may change</h3>
+<table>
+  <tr><th>Setting</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td>Polling:InstanceName</td><td>vsol-v1600gt-192-168-111-201</td><td>Unique name of this OLT in the database and in the log file name</td></tr>
+  <tr><td>Polling:IntervalSeconds</td><td>300</td><td>Seconds between polls. One poll takes about 45-60 s, so keep 300 or more</td></tr>
+  <tr><td>Retention:HistoryDays</td><td>90</td><td>History older than this is deleted once per day</td></tr>
+  <tr><td>Alerts:Enabled</td><td>true</td><td>Set to <code>false</code> to stop writing alert records</td></tr>
+  <tr><td>Alerts:LowRxPowerDbm / HighRxPowerDbm</td><td>-27 / -8</td><td>Rx power limits for alerts</td></tr>
+  <tr><td>Snmp:TimeoutMs, Retries</td><td>5000, 2</td><td>SNMP timeout per request and retries</td></tr>
+  <tr><td>Logging:Folder</td><td>(empty)</td><td>Empty means the <code>logs</code> folder next to the exe</td></tr>
+</table>
+<div class="note">Do not change <code>OidMappings</code> or the <code>Polling:OnuTableAccess</code> / <code>IfNamePattern</code> values
+unless the OLT model or firmware changes. They were verified against this V1600GT.</div>
+
+<h2>7. Test run in a console</h2>
+<p>Before installing the service, run it once by hand (elevated PowerShell):</p>
+<pre><code>cd C:\Services\VSOL-SNMP\olt-192-168-111-201
+.\VSOL.SNMP.Worker.exe</code></pre>
+<p>Wait for a line like:</p>
+<pre><code>Poll of vsol-v1600gt-192-168-111-201 finished: Success ...</code></pre>
+<p>Then press <b>Ctrl+C</b>. If a setting is missing or wrong, the program stops at once, lists each problem as
+<code>Configuration error: ...</code> and exits with code 2. Secret values are never printed. See section 14 for other errors.</p>
+
+<h2>8. Install the Windows Service</h2>
+<p>In an elevated PowerShell (Run as Administrator):</p>
+<pre><code>$name = 'VSOL-SNMP-olt-192-168-111-201'
+$dir  = 'C:\Services\VSOL-SNMP\olt-192-168-111-201'
+
+New-Service -Name $name -BinaryPathName "`"$dir\VSOL.SNMP.Worker.exe`"" `
+  -DisplayName 'VSOL SNMP Collector (olt-192-168-111-201)' `
+  -Description 'Polls the VSOL OLT over SNMP v2c (read-only) and stores results in SQL Server.' `
+  -StartupType Automatic
+
+# Run under its own low-privilege virtual account (no password)
+sc.exe config $name obj= "NT SERVICE\$name"
+
+# Restart automatically 60 s after a crash; reset the failure count after one day
+sc.exe failure $name reset= 86400 actions= restart/60000/restart/60000/restart/60000</code></pre>
+<p>Optional: start only after the network is ready, by using delayed automatic start:</p>
+<pre><code>sc.exe config $name start= delayed-auto</code></pre>
+<div class="note">The repo also has <code>Deployment\Install-CollectorService.ps1</code>. That script asks for the community and
+connection string and stores them in the registry instead of a file. With the two-appsettings setup in this guide, you do not need it.</div>
+
+<h2>9. Set folder permissions</h2>
+<p>Run in the same PowerShell window as step 8 (it needs <code>$name</code> and <code>$dir</code>):</p>
+<pre><code>$acct = "NT SERVICE\$name"
+New-Item -ItemType Directory -Force "$dir\logs" | Out-Null
+
+# Read and run the program
+icacls $dir /grant "${acct}:(OI)(CI)RX"
+
+# Write log files
+icacls "$dir\logs" /grant "${acct}:(OI)(CI)M"
+
+# Secrets file: only Administrators, SYSTEM and the service may read it
+icacls "$dir\appsettings.Production.json" /inheritance:r /grant:r "Administrators:F" "SYSTEM:F" "${acct}:R"</code></pre>
+<p>Each command should print <code>Successfully processed 1 files</code>. The <code>NT SERVICE\...</code> account exists only
+after the service is created, so this step must come after step 8.</p>
+
+<h2>10. Start and verify</h2>
+<pre><code>Start-Service $name
+Get-Service $name                                   # Status should be Running
+Get-Content "$dir\logs\*.log" -Tail 30 -Wait        # Ctrl+C to stop watching</code></pre>
+<p>Within about a minute the log should show <code>Poll of vsol-v1600gt-192-168-111-201 finished: Success</code>.
+Then check the database in SSMS:</p>
+<pre><code>USE SNMPDB;
+SELECT TOP (5) * FROM dbo.SnmpPollingLogs ORDER BY StartedAtUtc DESC;   -- latest polls
+SELECT * FROM dbo.vw_SnmpOltStatus;                                     -- OLT summary
+SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY PonIndex, OnuIndex;         -- every ONU with Rx/Tx</code></pre>
+<p>Expected on this OLT: 2 PON ports and 17 ONUs. Offline ONUs show NULL optical values.</p>
+
+<h2>11. Daily operation</h2>
+<table>
+  <tr><th>Task</th><th>Command</th></tr>
+  <tr><td>Status</td><td><code>Get-Service VSOL-SNMP-olt-192-168-111-201</code></td></tr>
+  <tr><td>Stop</td><td><code>Stop-Service VSOL-SNMP-olt-192-168-111-201</code></td></tr>
+  <tr><td>Start</td><td><code>Start-Service VSOL-SNMP-olt-192-168-111-201</code></td></tr>
+  <tr><td>Restart (after editing settings)</td><td><code>Restart-Service VSOL-SNMP-olt-192-168-111-201</code></td></tr>
+  <tr><td>Watch the log</td><td><code>Get-Content C:\Services\VSOL-SNMP\olt-192-168-111-201\logs\*.log -Tail 30 -Wait</code></td></tr>
+</table>
+<p>Settings are read only at start. After changing either appsettings file, restart the service.</p>
+<p>Poll results in <code>SnmpPollingLogs</code>:</p>
+<table>
+  <tr><th>Status</th><th>Meaning</th></tr>
+  <tr><td>Success</td><td>Everything was collected</td></tr>
+  <tr><td>Partial</td><td>Some PON or ONU data could not be read; that part is marked stale (IsStale = 1)</td></tr>
+  <tr><td>Unreachable</td><td>The OLT did not answer. Last readings are kept and marked stale; ONUs are <b>not</b> marked offline</td></tr>
+</table>
+
+<h2>12. Updating to a new version</h2>
+<ol>
+  <li>On the dev PC: <code>git pull</code>, then repeat step 4 (test and publish).</li>
+  <li>If the release notes mention database changes, repeat step 3.1.</li>
+  <li>Copy the new publish folder to the server, for example to <code>C:\temp\VSOL-publish</code>.</li>
+  <li>On the server (elevated):</li>
+</ol>
+<pre><code>$name = 'VSOL-SNMP-olt-192-168-111-201'
+$dir  = 'C:\Services\VSOL-SNMP\olt-192-168-111-201'
+Stop-Service $name
+robocopy C:\temp\VSOL-publish $dir /E /XF appsettings.Production.json
+Start-Service $name</code></pre>
+<div class="warn">Do not use <code>robocopy /MIR</code>. It deletes files that are not in the publish folder, which includes
+<code>appsettings.Production.json</code> and the <code>logs</code> folder. If you changed <code>appsettings.json</code> on the
+server, the copy overwrites it; make the same change again or keep it in the repo.</div>
+
+<h2>13. Removing the service</h2>
+<pre><code>$name = 'VSOL-SNMP-olt-192-168-111-201'
+Stop-Service $name
+sc.exe delete $name</code></pre>
+<p>Then delete the install folder if you no longer need the logs. The data in SNMPDB stays.</p>
+
+<h2>14. Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Likely cause</th><th>What to do</th></tr>
+  <tr><td>Exits at once with <code>Configuration error: ...</code> (exit code 2)</td><td>Missing or invalid setting, often a typo in <code>appsettings.Production.json</code></td><td>Read the listed errors. Check the JSON is valid and the file name is exactly <code>appsettings.Production.json</code></td></tr>
+  <tr><td><code>ConnectionStrings:SnmpDb is not set</code></td><td>Production file not loaded</td><td>Wrong file name (for example <code>.json.txt</code>), wrong folder, or <code>DOTNET_ENVIRONMENT</code> set to something other than Production on the server</td></tr>
+  <tr><td>Poll status <code>Unreachable</code></td><td>Wrong community, OLT SNMP ACL, firewall, wrong IP</td><td>Check <code>Snmp:Community</code> and <code>Snmp:TargetIp</code>; allow the server IP in the OLT SNMP settings; allow UDP 161</td></tr>
+  <tr><td><code>Login failed for user</code> in the log</td><td>Wrong SQL password, or login not created</td><td>Repeat step 3.2; test the login in SSMS</td></tr>
+  <tr><td><code>The EXECUTE permission was denied</code></td><td>Login not in role <code>SnmpCollector</code></td><td>Run <code>ALTER ROLE SnmpCollector ADD MEMBER svc_vsol_snmp_collector;</code> in SNMPDB</td></tr>
+  <tr><td>SSL / certificate error connecting to SQL</td><td>SQL Server uses a self-signed certificate</td><td>Add <code>TrustServerCertificate=True</code> to the connection string</td></tr>
+  <tr><td>Service starts then stops; no log file</td><td>Service account cannot read the folder or write <code>logs</code></td><td>Repeat step 9. Check Event Viewer &gt; Windows Logs &gt; Application</td></tr>
+  <tr><td>Error 1053 when starting</td><td>Exe path wrong, or files missing</td><td>Check with <code>sc.exe qc VSOL-SNMP-olt-192-168-111-201</code>; run step 7 to see the error</td></tr>
+  <tr><td>Some ONUs missing</td><td>New ONUs appear on the next poll</td><td>Wait one interval; compare with the OLT web UI ONU list</td></tr>
+</table>
+
+<h2>15. Adding another OLT</h2>
+<p>Each OLT gets its own copy of the collector:</p>
+<ol>
+  <li>Copy the publish folder to a new folder, for example <code>C:\Services\VSOL-SNMP\olt-&lt;new-ip&gt;</code>.</li>
+  <li>In its <code>appsettings.json</code>, set a new <code>Polling:InstanceName</code>.</li>
+  <li>Create its <code>appsettings.Production.json</code> with the new <code>Snmp:TargetIp</code> and community.</li>
+  <li>Repeat steps 7-10 with a new service name, for example <code>VSOL-SNMP-olt-&lt;new-ip&gt;</code>.</li>
+</ol>
+<div class="note">For a different OLT model or firmware, run the Discovery tool against it first and check the OID mappings.</div>
+
+<h2>16. Running on the development PC (user-secrets)</h2>
+<p>On the dev PC the secrets come from .NET user-secrets, not from <code>appsettings.Production.json</code>. They are stored in
+your Windows profile (<code>%APPDATA%\Microsoft\UserSecrets\35941915-6f0b-49db-8a42-e58d291b4340\secrets.json</code>), are
+shared by the Discovery, Worker and Tests projects, and only work for your Windows account.</p>
+<h3>Set or change the secrets</h3>
+<pre><code>cd C:\temp\VSOL-SNMP-Discovery\VSOL.SNMP.Discovery
+dotnet user-secrets set "Snmp:TargetIp" "192.168.111.201" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Snmp:Community" "&lt;community&gt;" --project VSOL.SNMP.Worker
+dotnet user-secrets set "ConnectionStrings:SnmpDb" "&lt;connection string&gt;" --project VSOL.SNMP.Worker
+dotnet user-secrets list --project VSOL.SNMP.Worker</code></pre>
+<h3>Run</h3>
+<pre><code>dotnet run --project VSOL.SNMP.Worker       # collector, Ctrl+C to stop
+dotnet run --project VSOL.SNMP.Discovery    # SNMP walk / search menu</code></pre>
+<p>To run a built Worker exe directly on the dev PC with user-secrets, set the environment first:</p>
+<pre><code>$env:DOTNET_ENVIRONMENT = "Development"
+.\VSOL.SNMP.Worker.exe</code></pre>
+<h3>Where settings come from (last one wins)</h3>
+<table>
+  <tr><th>Order</th><th>Source</th><th>Used on</th></tr>
+  <tr><td>1</td><td><code>appsettings.json</code></td><td>Everywhere</td></tr>
+  <tr><td>2</td><td><code>appsettings.Production.json</code></td><td>Server (Production)</td></tr>
+  <tr><td>3</td><td>User-secrets</td><td>Dev PC (Development only)</td></tr>
+  <tr><td>4</td><td>Environment variables with prefix <code>VSOL_</code>, for example <code>VSOL_Snmp__Community</code></td><td>Optional, anywhere</td></tr>
+</table>
+
+<h2>17. Installation checklist</h2>
+<ul class="check">
+  <li>Server can reach SQL (TCP 1433) and the OLT (UDP 161)</li>
+  <li>Read-only SNMP community exists on the OLT and allows the server IP</li>
+  <li>Database deployed (step 3.1)</li>
+  <li>Login <code>svc_vsol_snmp_collector</code> created and in role SnmpCollector (step 3.2)</li>
+  <li>Tests pass and publish done (step 4)</li>
+  <li>Files copied to <code>C:\Services\VSOL-SNMP\olt-192-168-111-201</code> (step 5)</li>
+  <li><code>appsettings.Production.json</code> created with IP, community and connection string (step 6)</li>
+  <li>Console test run shows <code>finished: Success</code> (step 7)</li>
+  <li>Service created with restart-on-failure (step 8)</li>
+  <li>Permissions set; secrets file readable only by admins and the service (step 9)</li>
+  <li>Service running, log shows Success, <code>vw_SnmpOnuStatus</code> lists 17 ONUs (step 10)</li>
+</ul>
+
+</body>
+</html>
