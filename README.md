@@ -47,7 +47,23 @@ dotnet run --project VSOL.SNMP.Worker
 
 Discovery, Worker and Tests share one user-secrets store (`UserSecretsId` 35941915-6f0b-49db-8a42-e58d291b4340).
 `dotnet run --project VSOL.SNMP.Worker` uses the Development environment (launchSettings.json), which loads user-secrets.
-For production, see `DEPLOYMENT_GUIDE.md`.
+
+## Production install
+
+```powershell
+# Dev PC: publish (self-contained; includes install-service.cmd)
+dotnet publish .\VSOL.SNMP.Worker -c Release -r win-x64 --self-contained -o C:\temp\VSOL-publish
+
+# Server: copy the folder to its final place, then in an elevated prompt
+cd C:\Services\VSOL-OLT1
+.\install-service.cmd -ServiceName VSOL-OLT1 -Start
+```
+
+The installer asks for the OLT IP, community, SQL server, login and password (and optionally SMTP), writes
+`appsettings.Production.json`, checks the database and OLT, and creates and starts the service. Options include
+`-StartupType Automatic|AutomaticDelayed|Manual|Disabled`, `-Account Virtual|LocalService|NetworkService|LocalSystem|DOMAIN\user|DOMAIN\gmsa$`,
+`-DisplayName` and `-Email`. Remove with `.\uninstall-service.cmd -ServiceName VSOL-OLT1`. Details:
+`Deployment\VSOL-SNMP-Collector-Installation-Guide.pdf` (section 6) and `DEPLOYMENT_GUIDE.md`.
 
 ## Discovery tool
 

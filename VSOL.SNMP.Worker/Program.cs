@@ -55,7 +55,7 @@ startupErrors.AddRange(builder.Configuration.GetSection(RetentionOptions.Section
 startupErrors.AddRange(OidMappingValidator.Validate(mappings));
 if (!mappings.Any(m => m.Enabled && m.Scope == MappingScope.Olt))
     startupErrors.Add("OidMappings: at least one enabled Olt mapping is required (it is also used to detect reachability).");
-if (string.IsNullOrWhiteSpace(connectionString)) startupErrors.Add("ConnectionStrings:SnmpDb is not set (user-secrets or environment variable).");
+if (string.IsNullOrWhiteSpace(connectionString)) startupErrors.Add("ConnectionStrings:SnmpDb is not set (appsettings.Production.json, user-secrets or environment variable).");
 else
 {
     try { _ = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString); }
@@ -77,6 +77,17 @@ if (startupErrors.Count > 0)
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IReadOnlyList<OidMapping>>(mappings);
 var managementIp = builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()?.TargetIp ?? "";
+
+// "--validate": configuration is valid; also test the database and the OLT, then exit (0 = all OK, 3 = a check failed).
+if (args.Contains("--validate", StringComparer.OrdinalIgnoreCase))
+{
+    var problems = await StartupChecks.RunAsync(connectionString!, builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()!, Log.Logger);
+    foreach (var problem in problems) Log.Error("Check failed: {Problem}", problem);
+    if (problems.Count == 0) Log.Information("Configuration OK for {Instance}", instanceName);
+    Environment.ExitCode = problems.Count == 0 ? 0 : 3;
+    await Log.CloseAndFlushAsync();
+    return;
+}
 
 if (testEmail)
 {

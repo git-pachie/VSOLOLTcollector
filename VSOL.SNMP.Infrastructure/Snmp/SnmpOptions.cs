@@ -1,8 +1,8 @@
 namespace VSOL.SNMP.Infrastructure.Snmp;
 
 /// <summary>
-/// "Snmp" configuration section shared by Discovery and Worker. Community must come from user-secrets
-/// or an environment variable, never from appsettings.json.
+/// "Snmp" configuration section shared by Discovery and Worker. Community must come from a server-only
+/// appsettings.Production.json, user-secrets or an environment variable, never from the committed appsettings.json.
 /// </summary>
 public sealed class SnmpOptions
 {
@@ -27,7 +27,7 @@ public sealed class SnmpOptions
         if (MaxRepetitions is < 1 or > 100) errors.Add("Snmp:MaxRepetitions must be 1-100.");
         if (MaxResults is < 1 or > 1_000_000) errors.Add("Snmp:MaxResults must be 1-1000000.");
         if (MaxDurationSeconds is < 1 or > 86400) errors.Add("Snmp:MaxDurationSeconds must be 1-86400.");
-        if (string.IsNullOrWhiteSpace(Community)) errors.Add("Snmp:Community is not set (user-secrets or environment variable).");
+        if (string.IsNullOrWhiteSpace(Community)) errors.Add("Snmp:Community is not set (appsettings.Production.json, user-secrets or environment variable).");
         return errors;
     }
 

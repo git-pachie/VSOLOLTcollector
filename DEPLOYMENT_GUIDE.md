@@ -61,52 +61,52 @@ Check SMTP settings with `VSOL.SNMP.Worker.exe --test-email` (sends one e-mail t
 | OidMappings | OIDs collected; see OID_MAPPING.md. Only `Enabled: true` entries are polled |
 | Logging:Folder | Log folder; empty means `logs` next to the executable |
 
-Secrets are never put in appsettings files. Provide them as environment variables of the service (step 5):
+Secrets (SNMP community, connection string, SMTP login) go in `appsettings.Production.json` next to the executable,
+which exists only on the server and is never committed. The installer (step 5) writes it. Environment variables with
+the `VSOL_` prefix (for example `VSOL_Snmp__Community`) also work and override the files.
 
-| Variable | Value |
-|---|---|
-| `VSOL_Snmp__Community` | Read-only SNMP community |
-| `VSOL_ConnectionStrings__SnmpDb` | SQL Server connection string for the collector login |
-
-Run the executable once from a console to check configuration; it exits with code 2 and lists every problem if
-something is missing or invalid (values of secrets are never printed).
+Check configuration, database and OLT without polling: `VSOL.SNMP.Worker.exe --validate` (exit 0 = OK, 2 = setting
+missing or invalid, 3 = database or OLT check failed; secret values are never printed).
 
 ## 5. Windows Service
 
-Run in an elevated PowerShell:
+The publish folder contains `install-service.cmd` and `uninstall-service.cmd`. Copy the folder to its final place,
+then in an elevated prompt:
 
 ```powershell
-.\Deployment\Install-CollectorService.ps1 -InstanceName olt-192-168-111-201 `
-    -ExePath C:\Services\VSOL-SNMP\olt-192-168-111-201\VSOL.SNMP.Worker.exe -Start
+cd C:\Services\VSOL-OLT1
+.\install-service.cmd -ServiceName VSOL-OLT1 -Start
 ```
 
-The script prompts (hidden input) for the SNMP community and the collector's connection string, registers the
-service `VSOL-SNMP-<instance>` under the virtual account `NT SERVICE\VSOL-SNMP-<instance>` (or `-ServiceAccount` /
-`-ServiceCredential`), sets restart-on-failure, stores the secrets as service-only environment variables, limits the
-service registry key to SYSTEM, Administrators and the service account, and grants the account write access to `logs`.
-With a virtual account and SQL authentication, use the collector SQL login in the connection string.
-To remove: `.\Deployment\Uninstall-CollectorService.ps1 -InstanceName olt-192-168-111-201`.
+The installer:
 
-Manual equivalent:
+1. Creates `appsettings.Production.json` if missing (or with `-Reconfigure`), asking for values not given as
+   parameters; the community and passwords are typed hidden.
+2. Runs `VSOL.SNMP.Worker.exe --validate` and stops if a check fails (unless `-SkipValidation`); sends a test e-mail
+   when e-mail alerts are on.
+3. Creates the service (startup type, account, description), restart on failure after 60 s.
+4. Grants the account read on the folder and modify on `logs`; `appsettings.Production.json` is limited to
+   Administrators, SYSTEM and the service account. Domain users and gMSAs get "Log on as a service".
+5. Starts the service with `-Start`.
 
-```powershell
-$name = 'VSOL-SNMP-olt-192-168-111-201'
-$path = 'C:\Services\VSOL-SNMP\olt-192-168-111-201\VSOL.SNMP.Worker.exe'
-New-Service -Name $name -BinaryPathName "`"$path`"" -DisplayName "VSOL SNMP Collector (olt-192-168-111-201)" -StartupType Automatic
+| Parameter | Default | Meaning |
+|---|---|---|
+| `-ServiceName` | VSOL-SNMP-Collector | Service name; one per OLT |
+| `-DisplayName`, `-Description` | standard text | Shown in services.msc |
+| `-StartupType` | Automatic | Automatic, AutomaticDelayed, Manual, Disabled |
+| `-Account` | Virtual | Virtual (`NT SERVICE\<name>`), LocalService, NetworkService, LocalSystem, `DOMAIN\user` (password asked, or `-Credential`), `DOMAIN\gmsa$` |
+| `-Start` | off | Start after installing |
+| `-InstanceName`, `-OltIp` | from appsettings.json | Written to appsettings.Production.json |
+| `-SqlServer`, `-Database` (SNMPDB), `-SqlUser` | asked | Connection string; SQL password always asked |
+| `-WindowsAuth` | off | Integrated Security as the service account |
+| `-NoTrustServerCertificate` | off | Require a trusted SQL certificate |
+| `-Email` | off | Set up e-mail alerts (SMTP and recipients asked) |
+| `-Reconfigure` | off | Rewrite appsettings.Production.json (old one kept as .bak) |
+| `-SkipValidation` | off | Install even if the database/OLT check fails |
 
-# Service-only environment variables (REG_MULTI_SZ), readable by the service, not by other users' processes.
-$key = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
-New-ItemProperty -Path $key -Name Environment -PropertyType MultiString -Force -Value @(
-    'VSOL_Snmp__Community=<community>',
-    'VSOL_ConnectionStrings__SnmpDb=<connection string>')
-
-# Restart automatically after failures (60 s delay; reset counter after one day).
-sc.exe failure $name reset= 86400 actions= restart/60000/restart/60000/restart/60000
-
-Start-Service $name
-```
-
-Restrict read access to the registry key and the publish folder to administrators and the service account.
+Full help: `Get-Help .\install-service.ps1 -Detailed`. Remove: `.\uninstall-service.cmd -ServiceName VSOL-OLT1`
+(removes only the service; folder, settings, logs and database data stay, so running the installer again reinstalls
+with the same settings).
 
 ## 6. Verify
 
@@ -134,6 +134,10 @@ slowly (about 1 s per request), so keep the interval at 300 s or more.
 | Service crash | Windows restarts it (step 5) |
 
 ## 8. Upgrade
+
+Copy the new files over the folder without touching the settings file, for example
+`robocopy <new publish folder> <install folder> /E /XF appsettings.Production.json` (not `/MIR`).
+
 
 Stop the service, redeploy the database scripts, publish over the folder (keep your `appsettings.Production.json`), start the service.
 

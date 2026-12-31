@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.0 — One-command service install
+
+### Added
+- `install-service.cmd` / `install-service.ps1` and `uninstall-service.cmd` / `uninstall-service.ps1`, copied to the
+  root of the publish folder. One command creates `appsettings.Production.json` (asks for missing values, secrets
+  hidden), checks settings, database and OLT, creates the service (name, display name, description, startup type
+  Automatic/AutomaticDelayed/Manual/Disabled, account Virtual/LocalService/NetworkService/LocalSystem/domain user/gMSA),
+  sets restart on failure and permissions, and optionally starts it.
+- `VSOL.SNMP.Worker.exe --validate`: checks configuration, connects to the database (and checks the schema is
+  deployed) and reads sysName from the OLT, then exits (0 OK, 2 configuration, 3 database/OLT).
+
+### Removed
+- `Deployment\Install-CollectorService.ps1` and `Uninstall-CollectorService.ps1` (secrets in service environment
+  variables); replaced by the installer above.
+
+### Changed
+- Missing-secret messages now mention `appsettings.Production.json`.
+
 ## 1.1.0 — E-mail notifications (M14)
 
 ### Added

@@ -13,6 +13,11 @@
     <PackageReference Include="Serilog.Sinks.Console" Version="6.*" />
     <PackageReference Include="Serilog.Sinks.File" Version="7.*" />
   </ItemGroup>
+  <!-- Service install/uninstall scripts go to the root of the publish folder. -->
+  <ItemGroup>
+    <None Include="..\Deployment\install-service.ps1;..\Deployment\install-service.cmd;..\Deployment\uninstall-service.ps1;..\Deployment\uninstall-service.cmd"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\VSOL.SNMP.Core\VSOL.SNMP.Core.csproj" />
     <ProjectReference Include="..\VSOL.SNMP.Infrastructure\VSOL.SNMP.Infrastructure.csproj" />
