@@ -14,6 +14,8 @@ GRANT EXECUTE ON dbo.usp_SnmpSaveOnuPoll      TO SnmpCollector;
 GRANT EXECUTE ON dbo.usp_SnmpMarkStale        TO SnmpCollector;
 GRANT EXECUTE ON dbo.usp_SnmpLogPoll          TO SnmpCollector;
 GRANT EXECUTE ON dbo.usp_SnmpCleanupHistory   TO SnmpCollector;
+GRANT EXECUTE ON dbo.usp_SnmpGetPendingNotifications TO SnmpCollector;
+GRANT EXECUTE ON dbo.usp_SnmpUpdateNotifications     TO SnmpCollector;
 GO
 
 IF DATABASE_PRINCIPAL_ID(N'SnmpWebReader') IS NULL CREATE ROLE SnmpWebReader;

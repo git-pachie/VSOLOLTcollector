@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 — E-mail notifications (M14)
+
+### Added
+- E-mail notifications through SMTP, off by default (`Notifications:Enabled`). One summary e-mail (text and HTML) per
+  check with new and cleared ONU alerts and OLT unreachable/reachable changes, the ONU's PON/ONU, serial, name and latest
+  Rx/Tx. Settings: `Notifications` (recipients, alert types, check interval, retry, max age) and `SmtpEmail`.
+- Table `SnmpNotifications` (outbox) and procedures `usp_SnmpGetPendingNotifications`, `usp_SnmpUpdateNotifications`
+  (granted to `SnmpCollector`). `usp_SnmpSaveOnuPoll` and `usp_SnmpSaveOltPoll` queue state changes; retention also
+  removes old notifications.
+- `VSOL.SNMP.Worker.exe --test-email` sends one test e-mail and exits (0 = sent, 1 = SMTP failed, 2 = configuration error).
+- Tests: 120 (composer, options, dispatcher, SMTP round trip with a local server, outbox integration tests).
+
+### Upgrade
+- Run `Deploy-Database.ps1` before starting the new Worker (adds the table and procedures; no data changed).
+
 ## 1.0.2 — Production security and install scripts
 
 ### Added

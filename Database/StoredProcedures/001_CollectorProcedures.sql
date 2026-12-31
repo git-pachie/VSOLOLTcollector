@@ -95,7 +95,12 @@ BEGIN
         TemperatureC decimal(6,2) '$.TemperatureC', TemperatureCRaw nvarchar(64) '$.TemperatureCRaw',
         PowerSupplyStatus varchar(32) '$.PowerSupplyStatus');
 
+    DECLARE @PrevReachable bit, @PrevPollAtUtc datetime2(0);
+
     BEGIN TRAN;
+    SELECT @PrevReachable = IsReachable, @PrevPollAtUtc = LastPollAtUtc
+    FROM dbo.SnmpOltCurrentStatus WITH (UPDLOCK, HOLDLOCK) WHERE OltId = @OltId;
+
     IF @IsReachable = 1
         UPDATE dbo.SnmpOltDevices
         SET Model = COALESCE(@Model, Model), SysName = COALESCE(@SysName, SysName), SysObjectId = COALESCE(@SysObjectId, SysObjectId),
@@ -140,6 +145,15 @@ BEGIN
         FROM dbo.SnmpOnuCurrentStatus c JOIN dbo.SnmpOnuInventory i ON i.OnuId = c.OnuId
         WHERE i.OltId = @OltId AND c.IsStale = 0;
     END
+
+    -- Notification when reachability changes, or when the very first poll fails. A retry of the same poll adds nothing.
+    IF (@PrevPollAtUtc IS NULL AND @IsReachable = 0)
+       OR (@PrevPollAtUtc < @PolledAtUtc AND @PrevReachable <> @IsReachable)
+        INSERT dbo.SnmpNotifications (OltId, EventType, AlertType, Severity, Message, OccurredAtUtc)
+        VALUES (@OltId, CASE WHEN @IsReachable = 0 THEN 'Raised' ELSE 'Cleared' END, 'OltUnreachable', 'Critical',
+            CASE WHEN @IsReachable = 0 THEN LEFT(N'OLT did not answer SNMP. ' + ISNULL(@Error, N''), 400)
+                 ELSE N'OLT answers SNMP again.' END,
+            @PolledAtUtc);
     COMMIT;
 END;
 GO
@@ -333,15 +347,26 @@ BEGIN
     WHERE a.AlertType IS NOT NULL AND a.Severity IS NOT NULL AND a.Message IS NOT NULL
     GROUP BY r.OnuId, a.AlertType;
 
+    -- Every raise and clear is also queued for e-mail (dbo.SnmpNotifications). Both statements only touch rows that
+    -- change state, so a retry of the same poll queues nothing new.
+    DECLARE @Changes TABLE (OnuId int NOT NULL, OnuAlertId bigint NOT NULL, EventType varchar(10) NOT NULL,
+        AlertType varchar(50) NOT NULL, Severity varchar(20) NOT NULL, Message nvarchar(400) NOT NULL);
+
     UPDATE al SET ClearedAtUtc = @PolledAtUtc
+    OUTPUT inserted.OnuId, inserted.OnuAlertId, 'Cleared', inserted.AlertType, inserted.Severity, inserted.Message INTO @Changes
     FROM dbo.SnmpOnuAlerts al JOIN @Rows r ON r.OnuId = al.OnuId
     WHERE al.ClearedAtUtc IS NULL AND al.RaisedAtUtc <= @PolledAtUtc
       AND NOT EXISTS (SELECT 1 FROM @Alerts x WHERE x.OnuId = al.OnuId AND x.AlertType = al.AlertType);
 
     INSERT dbo.SnmpOnuAlerts (OnuId, AlertType, Severity, Message, RaisedAtUtc)
+    OUTPUT inserted.OnuId, inserted.OnuAlertId, 'Raised', inserted.AlertType, inserted.Severity, inserted.Message INTO @Changes
     SELECT x.OnuId, x.AlertType, x.Severity, x.Message, @PolledAtUtc
     FROM @Alerts x
     WHERE NOT EXISTS (SELECT 1 FROM dbo.SnmpOnuAlerts al WHERE al.OnuId = x.OnuId AND al.AlertType = x.AlertType AND al.ClearedAtUtc IS NULL);
+
+    INSERT dbo.SnmpNotifications (OltId, EventType, AlertType, OnuId, OnuAlertId, Severity, Message, OccurredAtUtc)
+    SELECT @OltId, c.EventType, c.AlertType, c.OnuId, c.OnuAlertId, c.Severity, c.Message, @PolledAtUtc
+    FROM @Changes c;
     COMMIT;
 END;
 GO
@@ -385,7 +410,7 @@ END;
 GO
 
 -- Deletes one batch (up to @BatchSize rows per table) older than @RetentionDays from history tables, polling logs
--- and cleared alerts. Inventory and current-status tables are never touched. Call repeatedly until @Deleted = 0.
+-- cleared alerts and notifications. Inventory and current-status tables are never touched. Call repeatedly until @Deleted = 0.
 CREATE OR ALTER PROCEDURE dbo.usp_SnmpCleanupHistory
     @RetentionDays int,
     @BatchSize int,
@@ -403,5 +428,6 @@ BEGIN
     DELETE TOP (@BatchSize) FROM dbo.SnmpOltHistory WHERE PolledAtUtc < @Cutoff;   SET @Deleted += @@ROWCOUNT;
     DELETE TOP (@BatchSize) FROM dbo.SnmpPollingLogs WHERE StartedAtUtc < @Cutoff; SET @Deleted += @@ROWCOUNT;
     DELETE TOP (@BatchSize) FROM dbo.SnmpOnuAlerts WHERE ClearedAtUtc < @Cutoff;   SET @Deleted += @@ROWCOUNT;
+    DELETE TOP (@BatchSize) FROM dbo.SnmpNotifications WHERE OccurredAtUtc < @Cutoff; SET @Deleted += @@ROWCOUNT;
 END;
 GO

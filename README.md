@@ -29,11 +29,10 @@ Documentation: `PROJECT_INSTRUCTIONS.md` (scope), `MODULE_TRACKER.md` (status), 
 ## Quick start (development)
 
 ```powershell
-# 1. Secrets (once per machine; stored outside the repository)
-cd VSOL.SNMP.Discovery
-dotnet user-secrets set "Snmp:Community" "<read-only community>"
-dotnet user-secrets set "ConnectionStrings:SnmpDb" "Server=<host>;Database=SNMPDB;User Id=<user>;Password=<password>;TrustServerCertificate=True;Encrypt=True"
-cd ..
+# 1. Secrets (once per machine; stored outside the repository). Full list: see "Secrets" below.
+dotnet user-secrets set "Snmp:TargetIp" "<OLT IP>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Snmp:Community" "<read-only community>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "ConnectionStrings:SnmpDb" "Server=<host>;Database=SNMPDB;User Id=<user>;Password=<password>;TrustServerCertificate=True" --project VSOL.SNMP.Worker
 
 # 2. Database (safe to re-run)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Database\Deployment\Deploy-Database.ps1
@@ -79,6 +78,9 @@ Every `Polling:IntervalSeconds` (default 300):
 - ONUs: serial, vendor, model, versions, description, status, last disconnect reason, Rx/Tx power (dBm),
   temperature, voltage, bias current, traffic counters and bit rate.
 - Alerts: ONU offline (as reported by the OLT), Rx power below -27 dBm or above -8 dBm (configurable).
+- E-mail notifications (off by default): one summary e-mail when alerts are raised or cleared and when the OLT becomes
+  unreachable or reachable again. Settings in `Notifications` and `SmtpEmail`; check them with
+  `VSOL.SNMP.Worker.exe --test-email`.
 - History for 90 days (configurable), cleaned in batches; current and inventory rows are never deleted.
 
 If the OLT is unreachable or a table cannot be read, last readings are kept and flagged stale; ONUs are never marked
@@ -90,10 +92,53 @@ Never stored in source files, logs or CSV exports.
 
 | Key | Used by | Development | Production |
 |---|---|---|---|
-| `Snmp:Community` | Discovery, Worker | user-secrets | service environment variable `VSOL_Snmp__Community` |
-| `ConnectionStrings:SnmpDb` | Worker, Tests, Deploy script | user-secrets | service environment variable `VSOL_ConnectionStrings__SnmpDb` |
+| `Snmp:TargetIp` | Discovery, Worker | user-secrets | `appsettings.Production.json` |
+| `Snmp:Community` | Discovery, Worker | user-secrets | `appsettings.Production.json` |
+| `ConnectionStrings:SnmpDb` | Worker, Tests, Deploy script | user-secrets | `appsettings.Production.json` |
+| `SmtpEmail:Host`, `Username`, `Password`, `FromEmail` | Worker (e-mail alerts) | user-secrets | `appsettings.Production.json` |
 
-Use a dedicated least-privilege SQL login and a trusted certificate in production (`TrustServerCertificate=True` is for development).
+In production, environment variables with the `VSOL_` prefix also work and override the files, for example
+`VSOL_Snmp__Community` or `VSOL_SmtpEmail__Password` (`__` replaces `:`).
+
+### Development: user-secrets
+
+Run from the solution folder. Discovery, Worker and Tests share one store (`UserSecretsId`
+35941915-6f0b-49db-8a42-e58d291b4340), so each value is set once.
+
+```powershell
+# OLT and database
+dotnet user-secrets set "Snmp:TargetIp" "192.168.111.201" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Snmp:Community" "<read-only community>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "ConnectionStrings:SnmpDb" "Server=192.168.7.52;Database=SNMPDB;User Id=<user>;Password=<password>;TrustServerCertificate=True" --project VSOL.SNMP.Worker
+
+# E-mail alerts (SMTP login)
+dotnet user-secrets set "SmtpEmail:Host" "<smtp server>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SmtpEmail:Username" "<smtp login>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SmtpEmail:Password" "<smtp password>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SmtpEmail:FromEmail" "<sender address>" --project VSOL.SNMP.Worker
+
+# Optional: turn e-mail on and set recipients on this PC only (list items are :0, :1, ...)
+dotnet user-secrets set "Notifications:Enabled" "true" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Notifications:Recipients:0" "you@yourdomain.com" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Notifications:Recipients:1" "noc@yourdomain.com" --project VSOL.SNMP.Worker
+
+# Check, then send a test e-mail
+dotnet user-secrets list --project VSOL.SNMP.Worker
+dotnet run --project VSOL.SNMP.Worker -- --test-email
+```
+
+- Key names must match exactly, with `:` between levels (`SmtpEmail:Password`, not `SmtpEmail.Password`).
+- `SmtpEmail:Port` (587), `EnableSsl` (true), `FromName` (SanShare) and `TimeoutSeconds` (30) come from
+  `appsettings.json`; set them in user-secrets only if your server needs other values. Port 465 is not supported.
+- User-secrets are stored in `%APPDATA%\Microsoft\UserSecrets\35941915-6f0b-49db-8a42-e58d291b4340\secrets.json`.
+  They work only for your Windows account on this PC, and the Worker reads them only in the Development environment
+  (`dotnet run`, or `$env:DOTNET_ENVIRONMENT = "Development"` before running the exe).
+- `dotnet user-secrets set` leaves the value in PowerShell history. Afterwards run `Clear-History` and delete the file
+  shown by `(Get-PSReadLineOption).HistorySavePath`.
+- To remove a value: `dotnet user-secrets remove "<key>" --project VSOL.SNMP.Worker`.
+
+Use a dedicated least-privilege SQL login (`svc_vsol_snmp_collector`, see `Database\Deployment\Create-Logins.template.sql`)
+in production, not the development login.
 
 ## Status
 

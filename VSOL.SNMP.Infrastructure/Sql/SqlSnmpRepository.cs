@@ -4,6 +4,7 @@ using Microsoft.Data.SqlClient;
 using VSOL.SNMP.Core;
 using VSOL.SNMP.Core.Conversion;
 using VSOL.SNMP.Core.Mapping;
+using VSOL.SNMP.Core.Notifications;
 using VSOL.SNMP.Core.Polling;
 
 namespace VSOL.SNMP.Infrastructure.Sql;
@@ -12,7 +13,7 @@ namespace VSOL.SNMP.Infrastructure.Sql;
 /// SQL Server persistence through stored procedures. Each scope is sent as one JSON batch (a single round trip).
 /// All procedures are idempotent for the same PolledAtUtc, so SqlClient's transient-error retry is safe.
 /// </summary>
-public sealed class SqlSnmpRepository(string connectionString) : ISnmpRepository
+public sealed class SqlSnmpRepository(string connectionString) : ISnmpRepository, INotificationRepository
 {
     private static readonly SqlRetryLogicBaseProvider Retry = SqlConfigurableRetryFactory.CreateExponentialRetryProvider(
         new SqlRetryLogicOption { NumberOfTries = 4, DeltaTime = TimeSpan.FromSeconds(2), MaxTimeInterval = TimeSpan.FromSeconds(30) });
@@ -120,6 +121,60 @@ public sealed class SqlSnmpRepository(string connectionString) : ISnmpRepository
         deleted.Direction = ParameterDirection.Output;
         await command.ExecuteNonQueryAsync(cancellationToken);
         return (int)deleted.Value;
+    }
+
+    public async Task<IReadOnlyList<PendingNotification>> GetPendingAsync(int oltId, DateTime retryBeforeUtc, int maxRows, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Procedure(connection, "dbo.usp_SnmpGetPendingNotifications");
+        command.Parameters.Add("@OltId", SqlDbType.Int).Value = oltId;
+        command.Parameters.Add("@RetryBeforeUtc", SqlDbType.DateTime2).Value = retryBeforeUtc;
+        command.Parameters.Add("@MaxRows", SqlDbType.Int).Value = maxRows;
+        var result = new List<PendingNotification>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            result.Add(new PendingNotification(
+                Id: reader.GetInt64(reader.GetOrdinal("NotificationId")),
+                EventType: reader.GetString(reader.GetOrdinal("EventType")),
+                AlertType: reader.GetString(reader.GetOrdinal("AlertType")),
+                Severity: reader.GetString(reader.GetOrdinal("Severity")),
+                Message: reader.GetString(reader.GetOrdinal("Message")),
+                OccurredAtUtc: DateTime.SpecifyKind(reader.GetDateTime(reader.GetOrdinal("OccurredAtUtc")), DateTimeKind.Utc),
+                Attempts: reader.GetInt32(reader.GetOrdinal("Attempts")),
+                PonIndex: Get<int>(reader, "PonIndex"),
+                OnuIndex: Get<int>(reader, "OnuIndex"),
+                SerialNumber: GetText(reader, "SerialNumber"),
+                OnuName: GetText(reader, "OnuName"),
+                OnuStatus: GetText(reader, "OnuStatus"),
+                RxPowerDbm: Get<decimal>(reader, "RxPowerDbm"),
+                TxPowerDbm: Get<decimal>(reader, "TxPowerDbm")));
+        }
+        return result;
+
+        static T? Get<T>(SqlDataReader r, string name) where T : struct
+        {
+            var i = r.GetOrdinal(name);
+            return r.IsDBNull(i) ? null : r.GetFieldValue<T>(i);
+        }
+        static string? GetText(SqlDataReader r, string name)
+        {
+            var i = r.GetOrdinal(name);
+            return r.IsDBNull(i) ? null : r.GetString(i);
+        }
+    }
+
+    public async Task UpdateAsync(int oltId, IReadOnlyCollection<long> ids, NotificationOutcome outcome, DateTime attemptAtUtc, string? error, CancellationToken cancellationToken)
+    {
+        if (ids.Count == 0) return;
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = Procedure(connection, "dbo.usp_SnmpUpdateNotifications");
+        command.Parameters.Add("@OltId", SqlDbType.Int).Value = oltId;
+        command.Parameters.Add("@Ids", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(ids);
+        command.Parameters.Add("@Outcome", SqlDbType.VarChar, 10).Value = outcome.ToString();
+        command.Parameters.Add("@AttemptAtUtc", SqlDbType.DateTime2).Value = attemptAtUtc;
+        command.Parameters.Add("@Error", SqlDbType.NVarChar, 400).Value = (object?)Truncate(error, 400) ?? DBNull.Value;
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private async Task SaveRowsAsync(string procedure, string parameter, int oltId, DateTime polledAtUtc,

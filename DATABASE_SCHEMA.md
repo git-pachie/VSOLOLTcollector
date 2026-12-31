@@ -25,6 +25,14 @@ conversions can be audited. Unavailable values are `NULL`, never 0.
 | SnmpPollingLogs | One row per polling cycle: outcome, counts, requests, duration, message | PollingLogId |
 | SnmpCustomerMapping | Links ONUs to customers of the existing web application | Serial unique; slot unique when no serial |
 | SnmpOnuAlerts | Alert history; active alerts have ClearedAtUtc NULL | One active alert per (OnuId, AlertType) |
+| SnmpNotifications | E-mail outbox: one row per alert raised/cleared and per OLT unreachable/reachable change. Status Pending, Sent, Skipped or Expired | NotificationId |
+
+### Notifications
+
+`usp_SnmpSaveOnuPoll` queues a row whenever it raises or clears an alert; `usp_SnmpSaveOltPoll` queues `OltUnreachable`
+Raised/Cleared when reachability changes (and when the very first poll fails). Only state changes are queued, so retried
+saves add nothing. Rows are queued even when e-mail is off; the Worker sends Pending rows when `Notifications:Enabled`
+is true, and marks rows older than `Notifications:MaxAgeHours` Expired instead of sending them.
 
 ### ONU identity
 
@@ -65,7 +73,9 @@ Collector (called by VSOL.SNMP.Worker; all idempotent):
 | usp_SnmpSaveOnuPoll | Save ONU rows and their current alerts from a JSON array |
 | usp_SnmpMarkStale | Mark PON or ONU rows stale after a failed table walk |
 | usp_SnmpLogPoll | Write the polling log row |
-| usp_SnmpCleanupHistory | Delete one batch of history, polling logs and cleared alerts older than the retention days |
+| usp_SnmpCleanupHistory | Delete one batch of history, polling logs, cleared alerts and notifications older than the retention days |
+| usp_SnmpGetPendingNotifications @OltId, @RetryBeforeUtc, @MaxRows | Pending notifications with ONU identity and latest reading |
+| usp_SnmpUpdateNotifications @OltId, @Ids, @Outcome, @AttemptAtUtc, @Error | Mark notifications Sent, Skipped, Expired, or Retry (stays Pending) |
 
 Web application:
 
@@ -83,7 +93,7 @@ Function: `fn_SnmpNormalizeSerial` applies the same serial rules as the C# `Seri
 
 The Worker calls `usp_SnmpCleanupHistory` every `Retention:RunIntervalHours` (default 24) with `Retention:HistoryDays`
 (default 90) and `Retention:BatchSize` (default 5000), repeating until a batch deletes nothing. It deletes from
-SnmpOnuHistory, SnmpPonHistory, SnmpOltHistory, SnmpPollingLogs and cleared SnmpOnuAlerts only. Inventory, current status,
+SnmpOnuHistory, SnmpPonHistory, SnmpOltHistory, SnmpPollingLogs, cleared SnmpOnuAlerts and SnmpNotifications only. Inventory, current status,
 mappings and customer mapping are never deleted.
 
 ## Customer tables

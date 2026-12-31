@@ -52,6 +52,12 @@ Edit `appsettings.json` in the publish folder, or add `appsettings.Production.js
 | Snmp:TimeoutMs, Retries, MaxRepetitions, MaxDurationSeconds | SNMP limits per request and per walk |
 | Retention:HistoryDays, BatchSize, RunIntervalHours | History cleanup |
 | Alerts:LowRxPowerDbm, HighRxPowerDbm | Rx power alert thresholds |
+| Notifications:Enabled, Recipients, AlertTypes | E-mail alerts (off by default); recipients; which alert types to e-mail (empty = all) |
+| Notifications:CheckIntervalSeconds, RetryMinutes, MaxAgeHours | Outbox check interval, wait after an SMTP failure, maximum event age to send |
+| SmtpEmail:Host, Port, EnableSsl, FromEmail, FromName, TimeoutSeconds | SMTP server (port 587 with STARTTLS; 465 is not supported) |
+| SmtpEmail:Username, Password | SMTP login: a secret, keep it out of git (environment variables `VSOL_SmtpEmail__Username`, `VSOL_SmtpEmail__Password`, or a server-only appsettings.Production.json) |
+
+Check SMTP settings with `VSOL.SNMP.Worker.exe --test-email` (sends one e-mail to the recipients and exits; 0 = sent).
 | OidMappings | OIDs collected; see OID_MAPPING.md. Only `Enabled: true` entries are polled |
 | Logging:Folder | Log folder; empty means `logs` next to the executable |
 

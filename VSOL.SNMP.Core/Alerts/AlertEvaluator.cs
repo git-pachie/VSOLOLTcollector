@@ -13,6 +13,8 @@ public static class AlertEvaluator
     public const string OnuOffline = "OnuOffline";
     public const string LowRxPower = "LowRxPower";
     public const string HighRxPower = "HighRxPower";
+    /// <summary>Raised by the database (usp_SnmpSaveOltPoll) when the OLT stops answering; notification only.</summary>
+    public const string OltUnreachable = "OltUnreachable";
 
     public static IReadOnlyList<AlertData> Evaluate(RowData onu, AlertOptions options)
     {

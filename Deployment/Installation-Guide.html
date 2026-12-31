@@ -52,6 +52,7 @@ value on the server only. Never send the filled-in files by e-mail or commit the
   <li>Adding another OLT</li>
   <li>Running on the development PC (user-secrets)</li>
   <li>Installation checklist</li>
+  <li>E-mail alerts</li>
 </ol>
 
 <h2>1. What gets installed</h2>
@@ -131,8 +132,15 @@ The output folder contains <code>VSOL.SNMP.Worker.exe</code> and <code>appsettin
   },
   "ConnectionStrings": {
     "SnmpDb": "Server=192.168.7.52;Database=SNMPDB;User Id=svc_vsol_snmp_collector;Password=&lt;password&gt;;TrustServerCertificate=True"
+  },
+  "SmtpEmail": {
+    "Host": "&lt;smtp server&gt;",
+    "Username": "&lt;smtp login&gt;",
+    "Password": "&lt;smtp password&gt;",
+    "FromEmail": "&lt;sender address&gt;"
   }
 }</code></pre>
+<p>The <code>SmtpEmail</code> part is only needed for e-mail alerts (section 18). Leave it out if you do not use them.</p>
 <ul>
   <li>Save it as UTF-8 and make sure Notepad did not add <code>.txt</code> to the name.</li>
   <li>If the password contains <code>"</code> or <code>\</code>, write them as <code>\"</code> and <code>\\</code> (JSON rules).</li>
@@ -147,6 +155,8 @@ The output folder contains <code>VSOL.SNMP.Worker.exe</code> and <code>appsettin
   <tr><td>Retention:HistoryDays</td><td>90</td><td>History older than this is deleted once per day</td></tr>
   <tr><td>Alerts:Enabled</td><td>true</td><td>Set to <code>false</code> to stop writing alert records</td></tr>
   <tr><td>Alerts:LowRxPowerDbm / HighRxPowerDbm</td><td>-27 / -8</td><td>Rx power limits for alerts</td></tr>
+  <tr><td>Notifications:Enabled</td><td>false</td><td>Set to <code>true</code> to send e-mail alerts (section 18)</td></tr>
+  <tr><td>Notifications:Recipients</td><td>(empty)</td><td>E-mail addresses that receive alerts</td></tr>
   <tr><td>Snmp:TimeoutMs, Retries</td><td>5000, 2</td><td>SNMP timeout per request and retries</td></tr>
   <tr><td>Logging:Folder</td><td>(empty)</td><td>Empty means the <code>logs</code> folder next to the exe</td></tr>
 </table>
@@ -262,6 +272,8 @@ sc.exe delete $name</code></pre>
   <tr><td>Service starts then stops; no log file</td><td>Service account cannot read the folder or write <code>logs</code></td><td>Repeat step 9. Check Event Viewer &gt; Windows Logs &gt; Application</td></tr>
   <tr><td>Error 1053 when starting</td><td>Exe path wrong, or files missing</td><td>Check with <code>sc.exe qc VSOL-SNMP-olt-192-168-111-201</code>; run step 7 to see the error</td></tr>
   <tr><td>Some ONUs missing</td><td>New ONUs appear on the next poll</td><td>Wait one interval; compare with the OLT web UI ONU list</td></tr>
+  <tr><td>No alert e-mails</td><td>E-mail off, wrong SMTP settings, or no new events</td><td>Check <code>Notifications:Enabled</code>; run <code>--test-email</code>; check <code>LastError</code> in <code>SnmpNotifications</code></td></tr>
+  <tr><td><code>Could not find stored procedure 'dbo.usp_SnmpGetPendingNotifications'</code></td><td>Database not updated</td><td>Repeat step 3.1</td></tr>
 </table>
 
 <h2>15. Adding another OLT</h2>
@@ -278,12 +290,51 @@ sc.exe delete $name</code></pre>
 <p>On the dev PC the secrets come from .NET user-secrets, not from <code>appsettings.Production.json</code>. They are stored in
 your Windows profile (<code>%APPDATA%\Microsoft\UserSecrets\35941915-6f0b-49db-8a42-e58d291b4340\secrets.json</code>), are
 shared by the Discovery, Worker and Tests projects, and only work for your Windows account.</p>
+<h3>Which values go in user-secrets</h3>
+<table>
+  <tr><th>Key</th><th>Value</th><th>Needed for</th></tr>
+  <tr><td><code>Snmp:TargetIp</code></td><td>OLT IP, 192.168.111.201</td><td>Always</td></tr>
+  <tr><td><code>Snmp:Community</code></td><td>Read-only SNMP community</td><td>Always</td></tr>
+  <tr><td><code>ConnectionStrings:SnmpDb</code></td><td>SQL connection string</td><td>Always</td></tr>
+  <tr><td><code>SmtpEmail:Host</code></td><td>SMTP server name</td><td>E-mail alerts</td></tr>
+  <tr><td><code>SmtpEmail:Username</code></td><td>SMTP login</td><td>E-mail alerts</td></tr>
+  <tr><td><code>SmtpEmail:Password</code></td><td>SMTP password</td><td>E-mail alerts</td></tr>
+  <tr><td><code>SmtpEmail:FromEmail</code></td><td>Sender address</td><td>E-mail alerts</td></tr>
+  <tr><td><code>Notifications:Enabled</code>, <code>Notifications:Recipients:0</code>, <code>:1</code> ...</td><td>true; recipient addresses</td><td>Optional: e-mail on this PC only</td></tr>
+</table>
+<p><code>SmtpEmail:Port</code> (587), <code>EnableSsl</code> (true), <code>FromName</code> (SanShare) and <code>TimeoutSeconds</code> (30)
+come from <code>appsettings.json</code>. Set them in user-secrets only if your mail server needs other values. Port 465 is not supported.</p>
+
 <h3>Set or change the secrets</h3>
+<p>Run from the solution folder. Each value is set once; the three projects share the same store.</p>
 <pre><code>cd C:\temp\VSOL-SNMP-Discovery\VSOL.SNMP.Discovery
+
+# OLT and database
 dotnet user-secrets set "Snmp:TargetIp" "192.168.111.201" --project VSOL.SNMP.Worker
-dotnet user-secrets set "Snmp:Community" "&lt;community&gt;" --project VSOL.SNMP.Worker
-dotnet user-secrets set "ConnectionStrings:SnmpDb" "&lt;connection string&gt;" --project VSOL.SNMP.Worker
-dotnet user-secrets list --project VSOL.SNMP.Worker</code></pre>
+dotnet user-secrets set "Snmp:Community" "&lt;read-only community&gt;" --project VSOL.SNMP.Worker
+dotnet user-secrets set "ConnectionStrings:SnmpDb" "Server=192.168.7.52;Database=SNMPDB;User Id=&lt;user&gt;;Password=&lt;password&gt;;TrustServerCertificate=True" --project VSOL.SNMP.Worker
+
+# E-mail alerts (SMTP login)
+dotnet user-secrets set "SmtpEmail:Host" "&lt;smtp server&gt;" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SmtpEmail:Username" "&lt;smtp login&gt;" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SmtpEmail:Password" "&lt;smtp password&gt;" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SmtpEmail:FromEmail" "&lt;sender address&gt;" --project VSOL.SNMP.Worker
+
+# Optional: turn e-mail on and set recipients on this PC only (list items are :0, :1, ...)
+dotnet user-secrets set "Notifications:Enabled" "true" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Notifications:Recipients:0" "you@yourdomain.com" --project VSOL.SNMP.Worker
+dotnet user-secrets set "Notifications:Recipients:1" "noc@yourdomain.com" --project VSOL.SNMP.Worker
+
+# Check, then send a test e-mail
+dotnet user-secrets list --project VSOL.SNMP.Worker
+dotnet run --project VSOL.SNMP.Worker -- --test-email</code></pre>
+<ul>
+  <li>Key names must match exactly, with <code>:</code> between levels: <code>SmtpEmail:Password</code>, not <code>SmtpEmail.Password</code> or <code>Smtp:Password</code>.</li>
+  <li>To remove a value: <code>dotnet user-secrets remove "&lt;key&gt;" --project VSOL.SNMP.Worker</code>.</li>
+  <li><code>dotnet user-secrets set</code> leaves the value in PowerShell history. Afterwards run <code>Clear-History</code> and delete the file
+  shown by <code>(Get-PSReadLineOption).HistorySavePath</code>.</li>
+  <li>User-secrets are for the dev PC only. On the server, put the same values in <code>appsettings.Production.json</code> (section 6.1).</li>
+</ul>
 <h3>Run</h3>
 <pre><code>dotnet run --project VSOL.SNMP.Worker       # collector, Ctrl+C to stop
 dotnet run --project VSOL.SNMP.Discovery    # SNMP walk / search menu</code></pre>
@@ -312,7 +363,68 @@ dotnet run --project VSOL.SNMP.Discovery    # SNMP walk / search menu</code></pr
   <li>Service created with restart-on-failure (step 8)</li>
   <li>Permissions set; secrets file readable only by admins and the service (step 9)</li>
   <li>Service running, log shows Success, <code>vw_SnmpOnuStatus</code> lists 17 ONUs (step 10)</li>
+  <li>Optional: e-mail alerts configured and <code>--test-email</code> received (section 18)</li>
 </ul>
+
+<h2>18. E-mail alerts</h2>
+<p>The collector can e-mail you when something changes. It is off until you turn it on.</p>
+<table>
+  <tr><th>Alert</th><th>Sent when</th></tr>
+  <tr><td>OltUnreachable</td><td>The OLT stops answering SNMP, and again when it answers again</td></tr>
+  <tr><td>OnuOffline</td><td>The OLT reports an ONU offline, and when it is back online</td></tr>
+  <tr><td>LowRxPower</td><td>ONU Rx power below <code>Alerts:LowRxPowerDbm</code> (-27 dBm), and when it recovers</td></tr>
+  <tr><td>HighRxPower</td><td>ONU Rx power above <code>Alerts:HighRxPowerDbm</code> (-8 dBm), and when it recovers</td></tr>
+</table>
+<p>Only changes are sent, not the same problem every 5 minutes. All events from one poll arrive in <b>one summary e-mail</b>
+listing each ONU (PON/ONU, serial, name, latest status and Rx/Tx). Problems that already exist when you turn e-mail on are
+not sent; only new changes are.</p>
+
+<h3>18.1 Turn it on</h3>
+<ol>
+  <li>Put the SMTP login in <code>appsettings.Production.json</code> (section 6.1). Port 587 with <code>EnableSsl</code> true works for
+  most providers (Office 365, Gmail with an app password). Port 465 is not supported.</li>
+  <li>In <code>appsettings.json</code>, set the recipients and turn it on:</li>
+</ol>
+<pre><code>"Notifications": {
+  "Enabled": true,
+  "Recipients": [ "noc@yourdomain.com", "you@yourdomain.com" ],
+  "AlertTypes": [ "OltUnreachable", "OnuOffline", "LowRxPower", "HighRxPower" ]
+},
+"SmtpEmail": {
+  "Port": 587,
+  "EnableSsl": true,
+  "FromName": "SanShare"
+}</code></pre>
+<p>Remove a type from <code>AlertTypes</code> to stop e-mails for it. For example, remove <code>OnuOffline</code> if customers often
+switch their ONU off at night. The alert is still recorded in the database.</p>
+
+<h3>18.2 Send a test e-mail</h3>
+<pre><code>cd C:\Services\VSOL-SNMP\olt-192-168-111-201
+.\VSOL.SNMP.Worker.exe --test-email</code></pre>
+<table>
+  <tr><th>Result</th><th>Meaning</th></tr>
+  <tr><td><code>Test e-mail sent to ...</code></td><td>SMTP works; check the inbox (and spam folder)</td></tr>
+  <tr><td><code>Configuration error: ...</code> (exit code 2)</td><td>A setting is missing, for example Host, FromEmail or Recipients</td></tr>
+  <tr><td><code>Test e-mail failed ...</code> (exit code 1)</td><td>The SMTP server refused or could not be reached. The log shows the server's reply, for example wrong password</td></tr>
+</table>
+<p>Then restart the service: <code>Restart-Service VSOL-SNMP-olt-192-168-111-201</code>. The log shows
+<code>E-mail notifications on: ...</code> at start, and <code>E-mailed N notifications ...</code> each time it sends.</p>
+
+<h3>18.3 Other settings</h3>
+<table>
+  <tr><th>Setting</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td>Notifications:SubjectPrefix</td><td>[VSOL OLT]</td><td>Start of every subject line</td></tr>
+  <tr><td>Notifications:CheckIntervalSeconds</td><td>60</td><td>How often new events are checked</td></tr>
+  <tr><td>Notifications:RetryMinutes</td><td>5</td><td>Wait before retrying after an SMTP failure</td></tr>
+  <tr><td>Notifications:MaxAgeHours</td><td>24</td><td>Events older than this are not sent, for example after a long SMTP outage</td></tr>
+  <tr><td>SmtpEmail:UseDefaultCredentials</td><td>false</td><td><code>true</code> logs in as the service's Windows account (internal Exchange) instead of Username/Password</td></tr>
+  <tr><td>SmtpEmail:TimeoutSeconds</td><td>30</td><td>SMTP timeout</td></tr>
+</table>
+<p>To see what was sent or is waiting:</p>
+<pre><code>SELECT TOP (50) OccurredAtUtc, EventType, AlertType, Status, Attempts, LastError
+FROM dbo.SnmpNotifications ORDER BY NotificationId DESC;</code></pre>
+<div class="note">Before using a Worker version with e-mail alerts, run the database deployment again (step 3.1). It adds the
+<code>SnmpNotifications</code> table and its procedures and does not change existing data.</div>
 
 </body>
 </html>

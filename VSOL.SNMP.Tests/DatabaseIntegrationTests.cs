@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using VSOL.SNMP.Core;
 using VSOL.SNMP.Core.Conversion;
 using VSOL.SNMP.Core.Mapping;
+using VSOL.SNMP.Core.Notifications;
 using VSOL.SNMP.Core.Onu;
 using VSOL.SNMP.Core.Polling;
 using VSOL.SNMP.Infrastructure.Sql;
@@ -41,6 +42,7 @@ public sealed class DatabaseIntegrationTests : IAsyncLifetime
         if (ConnectionString is null || _oltId == 0) return;
         // Test data only: every delete is scoped to this test's OltId.
         await ExecuteAsync("""
+            DELETE FROM dbo.SnmpNotifications WHERE OltId = @OltId;
             DELETE a FROM dbo.SnmpOnuAlerts a JOIN dbo.SnmpOnuInventory i ON i.OnuId = a.OnuId WHERE i.OltId = @OltId;
             DELETE h FROM dbo.SnmpOnuHistory h JOIN dbo.SnmpOnuInventory i ON i.OnuId = h.OnuId WHERE i.OltId = @OltId;
             DELETE c FROM dbo.SnmpOnuCurrentStatus c JOIN dbo.SnmpOnuInventory i ON i.OnuId = c.OnuId WHERE i.OltId = @OltId;
@@ -304,6 +306,73 @@ public sealed class DatabaseIntegrationTests : IAsyncLifetime
         Assert.Equal("Offline", await ScalarAsync<string>("SELECT DisplayStatus FROM dbo.vw_SnmpOnuStatus WHERE OltId = @OltId"));
         Assert.Equal("OnuOffline", await ScalarAsync<string>("SELECT AlertType FROM dbo.vw_SnmpOnuActiveAlerts WHERE OltId = @OltId"));
         Assert.Equal("Success", await ScalarAsync<string>("SELECT Outcome FROM dbo.SnmpPollingLogs WHERE OltId = @OltId"));
+    }
+
+    [SkippableFact]
+    public async Task Alert_raise_and_clear_queue_one_notification_each_even_when_retried()
+    {
+        RequireDatabase();
+        var low = Onu(1, 3, "ITST0000AAA1", rx: -29m);
+        low.Alerts.Add(new AlertData("LowRxPower", "Warning", "ONU Rx power -29.00 dBm is below -27 dBm."));
+        await _repository.SaveOnuPollAsync(_oltId, T0, [low], CancellationToken.None);
+        await _repository.SaveOnuPollAsync(_oltId, T0, [low], CancellationToken.None);                 // retry
+        await _repository.SaveOnuPollAsync(_oltId, T0.AddMinutes(5), [low], CancellationToken.None);  // still active
+        var ok = Onu(1, 3, "ITST0000AAA1", rx: -20m);
+        await _repository.SaveOnuPollAsync(_oltId, T0.AddMinutes(10), [ok], CancellationToken.None);
+        await _repository.SaveOnuPollAsync(_oltId, T0.AddMinutes(10), [ok], CancellationToken.None);  // retry
+
+        var pending = await _repository.GetPendingAsync(_oltId, DateTime.UtcNow, 100, CancellationToken.None);
+        Assert.Equal(["Raised", "Cleared"], pending.Select(p => p.EventType));
+        var raised = pending[0];
+        Assert.Equal("LowRxPower", raised.AlertType);
+        Assert.Equal(T0, raised.OccurredAtUtc);
+        Assert.Equal((1, 3, "ITST0000AAA1", "onu-1-3"), (raised.PonIndex!.Value, raised.OnuIndex!.Value, raised.SerialNumber, raised.OnuName));
+        Assert.Equal(-20m, raised.RxPowerDbm); // latest reading
+    }
+
+    [SkippableFact]
+    public async Task Olt_reachability_changes_queue_notifications_once()
+    {
+        RequireDatabase();
+        var none = new Dictionary<string, ConvertedValue>();
+        await _repository.SaveOltPollAsync(_oltId, T0, true, none, null, CancellationToken.None);                       // first poll OK: nothing
+        await _repository.SaveOltPollAsync(_oltId, T0.AddMinutes(5), false, none, "timeout", CancellationToken.None);   // down
+        await _repository.SaveOltPollAsync(_oltId, T0.AddMinutes(5), false, none, "timeout", CancellationToken.None);   // retry
+        await _repository.SaveOltPollAsync(_oltId, T0.AddMinutes(10), false, none, "timeout", CancellationToken.None);  // still down
+        await _repository.SaveOltPollAsync(_oltId, T0.AddMinutes(15), true, none, null, CancellationToken.None);        // back
+
+        var pending = await _repository.GetPendingAsync(_oltId, DateTime.UtcNow, 100, CancellationToken.None);
+        Assert.Equal(["Raised", "Cleared"], pending.Select(p => p.EventType));
+        Assert.All(pending, p => Assert.Equal("OltUnreachable", p.AlertType));
+        Assert.Null(pending[0].PonIndex);
+        Assert.Contains("timeout", pending[0].Message);
+    }
+
+    [SkippableFact]
+    public async Task Notification_updates_sent_retry_and_retention()
+    {
+        RequireDatabase();
+        await _repository.SaveOltPollAsync(_oltId, T0, false, new Dictionary<string, ConvertedValue>(), "timeout", CancellationToken.None); // first poll down
+        var id = (await _repository.GetPendingAsync(_oltId, DateTime.UtcNow, 100, CancellationToken.None)).Single().Id;
+        var attempt = new DateTime(2025, 6, 1, 10, 1, 0, DateTimeKind.Utc);
+
+        await _repository.UpdateAsync(_oltId, [id], NotificationOutcome.Retry, attempt, "SmtpException: refused", CancellationToken.None);
+        Assert.Empty(await _repository.GetPendingAsync(_oltId, attempt.AddMinutes(-5), 100, CancellationToken.None)); // waiting
+        Assert.Single(await _repository.GetPendingAsync(_oltId, attempt, 100, CancellationToken.None));                 // due again
+        Assert.Equal("Pending|1|SmtpException: refused", await ScalarAsync<string>(
+            "SELECT Status + '|' + CAST(Attempts AS varchar(5)) + '|' + LastError FROM dbo.SnmpNotifications WHERE OltId = @OltId"));
+
+        await _repository.UpdateAsync(_oltId, [id], NotificationOutcome.Sent, attempt.AddMinutes(5), null, CancellationToken.None);
+        Assert.Empty(await _repository.GetPendingAsync(_oltId, DateTime.UtcNow, 100, CancellationToken.None));
+        Assert.Equal("Sent|2", await ScalarAsync<string>(
+            "SELECT Status + '|' + CAST(Attempts AS varchar(5)) FROM dbo.SnmpNotifications WHERE OltId = @OltId"));
+
+        // Same window as the other retention test (365 days), so real dev data is never affected.
+        await ExecuteAsync("UPDATE dbo.SnmpNotifications SET OccurredAtUtc = DATEADD(DAY, -400, SYSUTCDATETIME()) WHERE OltId = @OltId");
+        int batch;
+        do { batch = await _repository.CleanupHistoryBatchAsync(365, 1000, CancellationToken.None); } while (batch > 0);
+        Assert.Equal(0, await ScalarAsync<int>("SELECT COUNT(*) FROM dbo.SnmpNotifications WHERE OltId = @OltId"));
+        await Assert.ThrowsAsync<SqlException>(() => _repository.UpdateAsync(_oltId, [id], (NotificationOutcome)99, attempt, null, CancellationToken.None));
     }
 
     private sealed class StaticCollector(PollData data) : IOltCollector

@@ -31,6 +31,14 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_SnmpOnuAlerts_Cleared
     CREATE INDEX IX_SnmpOnuAlerts_ClearedAtUtc ON dbo.SnmpOnuAlerts (ClearedAtUtc) WHERE ClearedAtUtc IS NOT NULL;
 GO
 
+-- Notification outbox: pending rows per OLT, and retention by date.
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_SnmpNotifications_Pending' AND object_id = OBJECT_ID(N'dbo.SnmpNotifications'))
+    CREATE INDEX IX_SnmpNotifications_Pending ON dbo.SnmpNotifications (OltId, OccurredAtUtc) INCLUDE (LastAttemptAtUtc) WHERE Status = 'Pending';
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_SnmpNotifications_OccurredAtUtc' AND object_id = OBJECT_ID(N'dbo.SnmpNotifications'))
+    CREATE INDEX IX_SnmpNotifications_OccurredAtUtc ON dbo.SnmpNotifications (OccurredAtUtc);
+GO
+
 -- Customer lookups.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_SnmpCustomerMapping_Serial' AND object_id = OBJECT_ID(N'dbo.SnmpCustomerMapping'))
     CREATE UNIQUE INDEX UX_SnmpCustomerMapping_Serial ON dbo.SnmpCustomerMapping (SerialNumber) WHERE SerialNumber IS NOT NULL;

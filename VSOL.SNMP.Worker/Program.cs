@@ -3,7 +3,9 @@ using Microsoft.Extensions.Options;
 using Serilog;
 using VSOL.SNMP.Core;
 using VSOL.SNMP.Core.Mapping;
+using VSOL.SNMP.Core.Notifications;
 using VSOL.SNMP.Core.Polling;
+using VSOL.SNMP.Infrastructure.Email;
 using VSOL.SNMP.Infrastructure.Snmp;
 using VSOL.SNMP.Infrastructure.Sql;
 using VSOL.SNMP.Worker;
@@ -35,6 +37,12 @@ builder.Services.AddOptions<SnmpOptions>().Bind(builder.Configuration.GetSection
 builder.Services.AddOptions<PollingOptions>().Bind(builder.Configuration.GetSection(PollingOptions.Section));
 builder.Services.AddOptions<RetentionOptions>().Bind(builder.Configuration.GetSection(RetentionOptions.Section));
 builder.Services.AddOptions<AlertOptions>().Bind(builder.Configuration.GetSection(AlertOptions.Section));
+builder.Services.AddOptions<NotificationOptions>().Bind(builder.Configuration.GetSection(NotificationOptions.Section));
+
+// "--test-email": send one test e-mail with the configured SMTP settings and exit (0 = sent).
+var testEmail = args.Contains("--test-email", StringComparer.OrdinalIgnoreCase);
+var notifications = builder.Configuration.GetSection(NotificationOptions.Section).Get<NotificationOptions>() ?? new NotificationOptions();
+var smtp = builder.Configuration.GetSection(SmtpEmailOptions.Section).Get<SmtpEmailOptions>() ?? new SmtpEmailOptions();
 
 var mappings = builder.Configuration.GetSection("OidMappings").Get<List<OidMapping>>() ?? [];
 var connectionString = builder.Configuration.GetConnectionString("SnmpDb");
@@ -53,6 +61,11 @@ else
     try { _ = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString); }
     catch (ArgumentException) { startupErrors.Add("ConnectionStrings:SnmpDb is not a valid SQL Server connection string."); }
 }
+if (notifications.Enabled || testEmail)
+{
+    startupErrors.AddRange(notifications.Validate());
+    startupErrors.AddRange(smtp.Validate());
+}
 if (startupErrors.Count > 0)
 {
     foreach (var error in startupErrors) Log.Error("Configuration error: {Error}", error);
@@ -63,7 +76,28 @@ if (startupErrors.Count > 0)
 
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<IReadOnlyList<OidMapping>>(mappings);
-builder.Services.AddSingleton<ISnmpRepository>(_ => new SqlSnmpRepository(connectionString!));
+var managementIp = builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()?.TargetIp ?? "";
+
+if (testEmail)
+{
+    try
+    {
+        var message = NotificationComposer.ComposeTest(notifications.SubjectPrefix, instanceName!, managementIp, DateTime.UtcNow, TimeZoneInfo.Local);
+        await new SmtpEmailSender(smtp).SendAsync(message, notifications.Recipients, CancellationToken.None);
+        Log.Information("Test e-mail sent to {Recipients} via {Host}:{Port}", string.Join(", ", notifications.Recipients), smtp.Host, smtp.Port);
+    }
+    catch (Exception ex)
+    {
+        Log.Error(ex, "Test e-mail failed via {Host}:{Port}", smtp.Host, smtp.Port);
+        Environment.ExitCode = 1;
+    }
+    await Log.CloseAndFlushAsync();
+    return;
+}
+
+var repository = new SqlSnmpRepository(connectionString!);
+builder.Services.AddSingleton<ISnmpRepository>(repository);
+builder.Services.AddSingleton<INotificationRepository>(repository);
 builder.Services.AddSingleton<ISnmpTransport>(sp =>
 {
     var snmp = sp.GetRequiredService<IOptions<SnmpOptions>>().Value;
@@ -86,6 +120,26 @@ builder.Services.AddSingleton(sp => new PollingCoordinator(
 
 builder.Services.AddHostedService<PollingWorker>();
 builder.Services.AddHostedService<RetentionWorker>();
+
+if (notifications.Enabled)
+{
+    builder.Services.AddSingleton<IEmailSender>(new SmtpEmailSender(smtp));
+    builder.Services.AddSingleton(sp => new NotificationDispatcher(
+        sp.GetRequiredService<ISnmpRepository>(),
+        sp.GetRequiredService<INotificationRepository>(),
+        sp.GetRequiredService<IEmailSender>(),
+        sp.GetRequiredService<IOptions<NotificationOptions>>().Value,
+        instanceName!,
+        managementIp,
+        sp.GetRequiredService<TimeProvider>(),
+        TimeZoneInfo.Local,
+        sp.GetRequiredService<ILogger<NotificationDispatcher>>()));
+    builder.Services.AddHostedService<NotificationWorker>();
+}
+else
+{
+    Log.Information("E-mail notifications are off (Notifications:Enabled = false); alert events are still queued in SnmpNotifications");
+}
 
 try
 {
