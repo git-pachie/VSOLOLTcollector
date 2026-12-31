@@ -1,0 +1,23 @@
+# Build output
+bin/
+obj/
+publish/
+TestResults/
+*.nupkg
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+.idea/
+
+# Runtime output (may contain OLT data)
+logs/
+*.log
+*.csv
+
+# Secrets must never be committed (they live in user-secrets or service environment variables)
+secrets.json
+appsettings.*.local.json
+*.pfx

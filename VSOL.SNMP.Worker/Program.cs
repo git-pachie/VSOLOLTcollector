@@ -1,0 +1,102 @@
+using System.Net;
+using Microsoft.Extensions.Options;
+using Serilog;
+using VSOL.SNMP.Core;
+using VSOL.SNMP.Core.Mapping;
+using VSOL.SNMP.Core.Polling;
+using VSOL.SNMP.Infrastructure.Snmp;
+using VSOL.SNMP.Infrastructure.Sql;
+using VSOL.SNMP.Worker;
+
+// One process polls one OLT. Run separate instances (each with its own settings) for more OLTs.
+// Content root is the executable's folder so appsettings.json is found whatever the working directory is.
+var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
+builder.Configuration.AddEnvironmentVariables("VSOL_");
+
+var instanceName = builder.Configuration["Polling:InstanceName"];
+var logInstance = string.IsNullOrWhiteSpace(instanceName) ? "unset" : instanceName;
+var logFolder = builder.Configuration["Logging:Folder"] is { Length: > 0 } folder ? folder : Path.Combine(AppContext.BaseDirectory, "logs");
+var logFile = Path.Combine(logFolder, string.Concat(logInstance.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_')) + "-.log");
+
+// Structured logs to console and a daily file per instance (30 files kept). Levels come from "Serilog:MinimumLevel".
+Log.Logger = new LoggerConfiguration()
+    .ReadFrom.Configuration(builder.Configuration)
+    .Enrich.FromLogContext()
+    .Enrich.WithProperty("Instance", logInstance)
+    .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}")
+    .WriteTo.File(logFile, rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30,
+        outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{Instance}] {SourceContext}: {Message:lj}{NewLine}{Exception}")
+    .CreateLogger();
+builder.Services.AddSerilog();
+
+builder.Services.AddWindowsService(options => options.ServiceName = $"VSOL SNMP Collector ({instanceName})");
+
+builder.Services.AddOptions<SnmpOptions>().Bind(builder.Configuration.GetSection(SnmpOptions.Section));
+builder.Services.AddOptions<PollingOptions>().Bind(builder.Configuration.GetSection(PollingOptions.Section));
+builder.Services.AddOptions<RetentionOptions>().Bind(builder.Configuration.GetSection(RetentionOptions.Section));
+builder.Services.AddOptions<AlertOptions>().Bind(builder.Configuration.GetSection(AlertOptions.Section));
+
+var mappings = builder.Configuration.GetSection("OidMappings").Get<List<OidMapping>>() ?? [];
+var connectionString = builder.Configuration.GetConnectionString("SnmpDb");
+
+// Fail fast on configuration errors; messages never include secret values.
+var startupErrors = new List<string>();
+startupErrors.AddRange(builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()?.Validate() ?? new SnmpOptions().Validate());
+startupErrors.AddRange(builder.Configuration.GetSection(PollingOptions.Section).Get<PollingOptions>()?.Validate() ?? new PollingOptions().Validate());
+startupErrors.AddRange(builder.Configuration.GetSection(RetentionOptions.Section).Get<RetentionOptions>()?.Validate() ?? []);
+startupErrors.AddRange(OidMappingValidator.Validate(mappings));
+if (!mappings.Any(m => m.Enabled && m.Scope == MappingScope.Olt))
+    startupErrors.Add("OidMappings: at least one enabled Olt mapping is required (it is also used to detect reachability).");
+if (string.IsNullOrWhiteSpace(connectionString)) startupErrors.Add("ConnectionStrings:SnmpDb is not set (user-secrets or environment variable).");
+else
+{
+    try { _ = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString); }
+    catch (ArgumentException) { startupErrors.Add("ConnectionStrings:SnmpDb is not a valid SQL Server connection string."); }
+}
+if (startupErrors.Count > 0)
+{
+    foreach (var error in startupErrors) Log.Error("Configuration error: {Error}", error);
+    await Log.CloseAndFlushAsync();
+    Environment.ExitCode = 2;
+    return;
+}
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<IReadOnlyList<OidMapping>>(mappings);
+builder.Services.AddSingleton<ISnmpRepository>(_ => new SqlSnmpRepository(connectionString!));
+builder.Services.AddSingleton<ISnmpTransport>(sp =>
+{
+    var snmp = sp.GetRequiredService<IOptions<SnmpOptions>>().Value;
+    return new SnmpV2cTransport(new IPEndPoint(IPAddress.Parse(snmp.TargetIp), snmp.Port), snmp.Community!, snmp.TimeoutMs);
+});
+builder.Services.AddSingleton<IOltCollector>(sp => new SnmpOltCollector(
+    sp.GetRequiredService<ISnmpTransport>(),
+    sp.GetRequiredService<IOptions<SnmpOptions>>().Value.ToWalkSettings(),
+    mappings,
+    sp.GetRequiredService<IOptions<PollingOptions>>().Value));
+builder.Services.AddSingleton(sp => new PollingCoordinator(
+    sp.GetRequiredService<IOltCollector>(),
+    sp.GetRequiredService<ISnmpRepository>(),
+    sp.GetRequiredService<IOptions<PollingOptions>>().Value,
+    sp.GetRequiredService<IOptions<AlertOptions>>().Value,
+    mappings,
+    sp.GetRequiredService<IOptions<SnmpOptions>>().Value.TargetIp,
+    sp.GetRequiredService<TimeProvider>(),
+    sp.GetRequiredService<ILogger<PollingCoordinator>>()));
+
+builder.Services.AddHostedService<PollingWorker>();
+builder.Services.AddHostedService<RetentionWorker>();
+
+try
+{
+    await builder.Build().RunAsync();
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "Collector stopped unexpectedly");
+    Environment.ExitCode = 1;
+}
+finally
+{
+    await Log.CloseAndFlushAsync();
+}
