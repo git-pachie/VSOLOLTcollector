@@ -21,3 +21,7 @@ logs/
 secrets.json
 appsettings.*.local.json
 *.pfx
+# Real production settings. Only the placeholder template Deployment/appsettings.Production.json is tracked.
+appsettings.Production.json
+appsettings.Production.json.bak
+!Deployment/appsettings.Production.json

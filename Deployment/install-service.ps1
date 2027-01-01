@@ -7,8 +7,9 @@
     The service runs from this folder, so copy the folder to its final place first (for example C:\Services\VSOL-OLT1).
 
     Steps:
-      1. Creates appsettings.Production.json if it does not exist (or with -Reconfigure). Values not given as
-         parameters are asked for; passwords and the SNMP community are typed hidden and never shown.
+      1. Completes appsettings.Production.json. The publish folder ships it with <...> placeholders: values you
+         already replaced are kept, parameters override, and only what is still a placeholder is asked for.
+         Passwords and the SNMP community are typed hidden and never shown. -Reconfigure asks for everything again.
       2. Checks the settings, the database and the OLT (VSOL.SNMP.Worker.exe --validate).
       3. Creates the service with the chosen name, account and startup type, and restart on failure.
       4. Permissions: the service account can read this folder and write logs; appsettings.Production.json is
@@ -44,7 +45,7 @@
 .PARAMETER Email
     Also set up e-mail alerts (asks for SMTP server, login, sender and recipients).
 .PARAMETER Reconfigure
-    Write a new appsettings.Production.json even if one exists (the old one is kept as .bak).
+    Ask for every value again, ignoring what is in appsettings.Production.json (the old file is kept as .bak).
 .PARAMETER SkipValidation
     Install even if the database or OLT check fails.
 .PARAMETER Start
@@ -82,6 +83,8 @@ $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 $Exe = Join-Path $Root 'VSOL.SNMP.Worker.exe'
 $SettingsPath = Join-Path $Root 'appsettings.Production.json'
+$UseExisting = $true                                    # keep values already filled in the settings file
+$DatabaseGiven = $PSBoundParameters.ContainsKey('Database')
 
 function Write-Step([string]$text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
 
@@ -159,47 +162,125 @@ public static class VsolLsa {
     [VsolLsa]::Grant($account, 'SeServiceLogonRight')
 }
 
-function New-ConnectionString {
+# The shipped appsettings.Production.json marks values to replace as <...>.
+function Test-Placeholder($value) { $null -ne $value -and "$value" -match '<[^<>]+>' }
+
+# A value from the existing file that is filled in (not empty, no placeholder); $null otherwise.
+function Get-Filled($value) { if ($UseExisting -and $value -and -not (Test-Placeholder $value)) { "$value" } else { $null } }
+
+function Read-Settings {
+    if (Test-Path $SettingsPath) { Get-Content $SettingsPath -Raw | ConvertFrom-Json } else { $null }
+}
+
+# Settings that still need a value before the service can run (same rules as the Worker's placeholder check).
+function Get-MissingSettings($file) {
+    if (-not $file) { return @('(file missing)') }
+    $missing = @()
+    if (-not $file.Polling.InstanceName -or (Test-Placeholder $file.Polling.InstanceName)) { $missing += 'Polling:InstanceName' }
+    if (-not $file.Snmp.TargetIp -or (Test-Placeholder $file.Snmp.TargetIp)) { $missing += 'Snmp:TargetIp' }
+    if (-not $file.Snmp.Community -or (Test-Placeholder $file.Snmp.Community)) { $missing += 'Snmp:Community' }
+    if (-not $file.ConnectionStrings.SnmpDb -or (Test-Placeholder $file.ConnectionStrings.SnmpDb)) { $missing += 'ConnectionStrings:SnmpDb' }
+    if ($file.Notifications.Enabled) {
+        foreach ($key in 'Host', 'Username', 'Password', 'FromEmail') {
+            if (Test-Placeholder $file.SmtpEmail.$key) { $missing += "SmtpEmail:$key" }
+        }
+        if (-not @($file.Notifications.Recipients | Where-Object { $_ -and -not (Test-Placeholder $_) }).Count) { $missing += 'Notifications:Recipients' }
+    }
+    $missing
+}
+
+function New-ConnectionString($existing) {
+    # Parse through the constructor: in PowerShell "$builder.ConnectionString = ..." sets a dictionary key instead.
     $builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
-    $builder['Data Source'] = $(if ($SqlServer) { $SqlServer } else { Read-Value 'SQL Server name or IP' -Required })
-    $builder['Initial Catalog'] = $Database
+    if ($existing) {
+        try { $builder = New-Object System.Data.SqlClient.SqlConnectionStringBuilder -ArgumentList ([string]$existing) }
+        catch { Write-Host '  The connection string in the file could not be read; entering it again.' -ForegroundColor Yellow }
+    }
+
+    if ($SqlServer) { $builder['Data Source'] = $SqlServer }
+    elseif (-not (Get-Filled $builder.DataSource)) { $builder['Data Source'] = Read-Value 'SQL Server name or IP' -Required }
+    if ($DatabaseGiven -or -not (Get-Filled $builder.InitialCatalog)) {
+        $builder['Initial Catalog'] = $Database
+    }
     if ($WindowsAuth) {
         $builder['Integrated Security'] = $true
-    } else {
-        $builder['User ID'] = $(if ($SqlUser) { $SqlUser } else { Read-Value 'SQL login' 'svc_vsol_snmp_collector' -Required })
-        $builder['Password'] = Read-Secret "Password for SQL login $($builder['User ID']) (hidden)"
+        [void]$builder.Remove('User ID'); [void]$builder.Remove('Password')
+    } elseif (-not $builder.IntegratedSecurity) {
+        $oldUser = $builder.UserID
+        if ($SqlUser) { $builder['User ID'] = $SqlUser }
+        elseif (-not (Get-Filled $builder.UserID)) { $builder['User ID'] = Read-Value 'SQL login' 'svc_vsol_snmp_collector' -Required }
+        if ($builder.UserID -ne $oldUser -or -not (Get-Filled $builder.Password)) {
+            $builder['Password'] = Read-Secret "Password for SQL login $($builder.UserID) (hidden)"
+        }
     }
     if (-not $NoTrustServerCertificate) { $builder['TrustServerCertificate'] = $true }
+    $login = if ($builder.IntegratedSecurity) { 'Windows login of the service account' } else { "login $($builder.UserID)" }
+    Write-Host "  SQL: server $($builder.DataSource), database $($builder.InitialCatalog), $login"
     $builder.ConnectionString
 }
 
-function New-ProductionSettings {
+# Writes appsettings.Production.json. Values already filled in the file are kept ($UseExisting), parameters win,
+# and only what is still missing or a <...> placeholder is asked for.
+function New-ProductionSettings($file) {
     $defaults = Get-Content (Join-Path $Root 'appsettings.json') -Raw | ConvertFrom-Json
 
-    $instance = $(if ($InstanceName) { $InstanceName } else { Read-Value 'Instance name (unique per OLT)' $defaults.Polling.InstanceName -Required })
-    do {
-        $ip = $(if ($OltIp) { $OltIp } else { Read-Value 'OLT IP address' $defaults.Snmp.TargetIp -Required })
-        $ipOk = [Net.IPAddress]::TryParse($ip, [ref]$null)
-        if (-not $ipOk) { Write-Host "  '$ip' is not an IP address." -ForegroundColor Yellow; $script:OltIp = $null }
-    } until ($ipOk)
+    $instance = $InstanceName
+    if (-not $instance) { $instance = Get-Filled $file.Polling.InstanceName }
+    if (-not $instance) { $instance = Read-Value 'Instance name (unique per OLT)' $defaults.Polling.InstanceName -Required }
+    Write-Host "  Instance: $instance"
+
+    $ip = $OltIp
+    if (-not $ip) { $ip = Get-Filled $file.Snmp.TargetIp }
+    while (-not $ip -or -not [Net.IPAddress]::TryParse($ip, [ref]$null)) {
+        if ($ip) { Write-Host "  '$ip' is not an IP address." -ForegroundColor Yellow }
+        $ip = Read-Value 'OLT IP address' $defaults.Snmp.TargetIp -Required
+    }
+    Write-Host "  OLT IP: $ip"
+
+    $community = Get-Filled $file.Snmp.Community
+    if (-not $community) { $community = Read-Secret 'SNMP read-only community (hidden)' }
+
+    $connection = Get-Filled $file.ConnectionStrings.SnmpDb
+    if ($connection -and -not ($SqlServer -or $SqlUser -or $WindowsAuth)) { Write-Host '  SQL: connection string from the file' }
+    else { $connection = New-ConnectionString $file.ConnectionStrings.SnmpDb }
 
     $settings = [ordered]@{
+        _Instructions     = 'Server-only settings written by install-service.cmd. Edit as Administrator, then Restart-Service. Never commit this file.'
         Polling           = [ordered]@{ InstanceName = $instance }
-        Snmp              = [ordered]@{ TargetIp = $ip; Community = (Read-Secret 'SNMP read-only community (hidden)') }
-        ConnectionStrings = [ordered]@{ SnmpDb = (New-ConnectionString) }
+        Snmp              = [ordered]@{ TargetIp = $ip; Community = $community }
+        ConnectionStrings = [ordered]@{ SnmpDb = $connection }
     }
 
-    if ($Email -or ((Read-Value 'Set up e-mail alerts now? (y/N)' 'N') -match '^[Yy]')) {
-        $recipients = @((Read-Value 'Send alerts to (comma-separated e-mail addresses)' -Required) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-        $smtp = [ordered]@{
-            Host      = (Read-Value 'SMTP server' -Required)
-            Port      = [int](Read-Value 'SMTP port' '587' -Required)
-            Username  = (Read-Value 'SMTP login (empty if none)')
+    $emailOn = $Email -or ($UseExisting -and $file.Notifications.Enabled)
+    if (-not $emailOn) { $emailOn = (Read-Value 'Set up e-mail alerts now? (y/N)' 'N') -match '^[Yy]' }
+    if ($emailOn) {
+        $recipients = @($file.Notifications.Recipients | Where-Object { Get-Filled $_ })
+        if (-not $recipients.Count) {
+            $recipients = @((Read-Value 'Send alerts to (comma-separated e-mail addresses)' -Required) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         }
-        if ($smtp.Username) { $smtp.Password = Read-Secret "SMTP password for $($smtp.Username) (hidden)" }
-        $smtp.FromEmail = Read-Value 'Sender address (From)' -Required
-        $settings.SmtpEmail = $smtp
+        $smtp = [ordered]@{}
+        $smtp.Host = Get-Filled $file.SmtpEmail.Host
+        if (-not $smtp.Host) { $smtp.Host = Read-Value 'SMTP server' -Required }
+        $port = Get-Filled $file.SmtpEmail.Port
+        $smtp.Port = [int]$(if ($port) { $port } else { Read-Value 'SMTP port' '587' -Required })
+        $smtp.EnableSsl = $(if ($null -ne $file.SmtpEmail.EnableSsl) { [bool]$file.SmtpEmail.EnableSsl } else { $true })
+        $smtp.Username = Get-Filled $file.SmtpEmail.Username
+        if (-not $smtp.Username) { $smtp.Username = "$(Read-Value 'SMTP login (empty if none)')" }
+        if ($smtp.Username) {
+            $smtp.Password = Get-Filled $file.SmtpEmail.Password
+            if (-not $smtp.Password) { $smtp.Password = Read-Secret "SMTP password for $($smtp.Username) (hidden)" }
+        }
+        $smtp.FromEmail = Get-Filled $file.SmtpEmail.FromEmail
+        if (-not $smtp.FromEmail) { $smtp.FromEmail = Read-Value 'Sender address (From)' -Required }
         $settings.Notifications = [ordered]@{ Enabled = $true; Recipients = $recipients }
+        $settings.SmtpEmail = $smtp
+        Write-Host "  E-mail alerts: on, to $($recipients -join ', ') via $($smtp.Host):$($smtp.Port)"
+    } else {
+        # Keep the e-mail section (with its placeholders) so it can be filled in later.
+        $settings.Notifications = [ordered]@{ Enabled = $false; Recipients = @('<alert recipient e-mail>') }
+        $settings.SmtpEmail = $(if ($file.SmtpEmail) { $file.SmtpEmail } else {
+            [ordered]@{ Host = '<SMTP server>'; Port = 587; EnableSsl = $true; Username = '<SMTP login>'; Password = '<SMTP password>'; FromEmail = '<sender e-mail address>' } })
+        Write-Host '  E-mail alerts: off'
     }
 
     if (Test-Path $SettingsPath) { Copy-Item $SettingsPath "$SettingsPath.bak" -Force }
@@ -226,10 +307,18 @@ function Install-Collector {
     if (-not $DisplayName) { $DisplayName = "VSOL SNMP Collector ($ServiceName)" }
 
     Write-Step 'Settings (appsettings.Production.json)'
-    if ((Test-Path $SettingsPath) -and -not $Reconfigure) {
-        Write-Host '  Using the existing file. Use -Reconfigure to write a new one.'
+    $file = Read-Settings
+    $missing = @(Get-MissingSettings $file)
+    $overrides = $InstanceName -or $OltIp -or $SqlServer -or $SqlUser -or $WindowsAuth -or $Email
+    if ($Reconfigure) {
+        $script:UseExisting = $false
+        New-ProductionSettings $file
+    } elseif ($missing.Count -eq 0 -and -not $overrides) {
+        Write-Host '  All values are filled in; using the file as it is. Use -Reconfigure to enter them again.'
     } else {
-        New-ProductionSettings
+        if ($missing.Count -gt 0 -and $file) { Write-Host "  Still to fill in: $($missing -join ', ')" }
+        $script:UseExisting = $true
+        New-ProductionSettings $file
     }
 
     Write-Step 'Checking settings, database and OLT'

@@ -15,7 +15,8 @@
   </ItemGroup>
   <!-- Service install/uninstall scripts go to the root of the publish folder. -->
   <ItemGroup>
-    <None Include="..\Deployment\install-service.ps1;..\Deployment\install-service.cmd;..\Deployment\uninstall-service.ps1;..\Deployment\uninstall-service.cmd"
+    <!-- appsettings.Production.json here is the template with <...> placeholders; never put real values in the repo copy. -->
+    <None Include="..\Deployment\install-service.ps1;..\Deployment\install-service.cmd;..\Deployment\uninstall-service.ps1;..\Deployment\uninstall-service.cmd;..\Deployment\appsettings.Production.json"
           Link="%(Filename)%(Extension)" CopyToOutputDirectory="Never" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

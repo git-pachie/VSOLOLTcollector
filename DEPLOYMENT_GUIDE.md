@@ -80,8 +80,9 @@ cd C:\Services\VSOL-OLT1
 
 The installer:
 
-1. Creates `appsettings.Production.json` if missing (or with `-Reconfigure`), asking for values not given as
-   parameters; the community and passwords are typed hidden.
+1. Completes `appsettings.Production.json`. The publish folder ships it with all sections and `<...>` placeholders
+   (source: `Deployment\appsettings.Production.json`). Values already filled in are kept, parameters override, and
+   only remaining placeholders are asked for (community and passwords hidden). `-Reconfigure` asks for everything.
 2. Runs `VSOL.SNMP.Worker.exe --validate` and stops if a check fails (unless `-SkipValidation`); sends a test e-mail
    when e-mail alerts are on.
 3. Creates the service (startup type, account, description), restart on failure after 60 s.
@@ -136,7 +137,8 @@ slowly (about 1 s per request), so keep the interval at 300 s or more.
 ## 8. Upgrade
 
 Copy the new files over the folder without touching the settings file, for example
-`robocopy <new publish folder> <install folder> /E /XF appsettings.Production.json` (not `/MIR`).
+`robocopy <new publish folder> <install folder> /E /XF appsettings.Production.json` (not `/MIR`). Every publish
+folder contains the placeholder `appsettings.Production.json`; copying it over an install replaces the real settings.
 
 
 Stop the service, redeploy the database scripts, publish over the folder (keep your `appsettings.Production.json`), start the service.

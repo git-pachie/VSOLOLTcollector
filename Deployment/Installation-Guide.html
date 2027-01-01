@@ -119,21 +119,26 @@ and run one command:</p>
 .\install-service.cmd -ServiceName VSOL-OLT1 -Start</code></pre>
 <p>The service runs from this folder, so copy the folder to its final place first (step 5).</p>
 
-<h3>6.1 What it asks</h3>
-<p>The first time, it creates <code>appsettings.Production.json</code> and asks for anything you did not pass as a parameter.
-Press Enter to accept the value in [brackets]. Hidden values are not shown while you type.</p>
+<h3>6.1 The settings file and what it asks</h3>
+<p>The publish folder contains <code>appsettings.Production.json</code> with every section already in place. Each value you
+must replace is written in <b>&lt;angle brackets&gt;</b> (section 7.1 shows the file). You can do either:</p>
+<ul>
+  <li><b>Edit the file first</b> in Notepad and replace the <code>&lt;...&gt;</code> values. The installer then uses it as it is and asks nothing.</li>
+  <li><b>Leave the placeholders</b> and let the installer ask for them. It asks <b>only</b> for values that are still
+  <code>&lt;...&gt;</code> and keeps everything you already filled in.</li>
+</ul>
+<p>Press Enter to accept the value in [brackets]. Hidden values are not shown while you type. With the file untouched, it asks:</p>
 <table>
   <tr><th>Question</th><th>Example answer</th></tr>
-  <tr><td>Instance name (unique per OLT)</td><td>Enter for vsol-v1600gt-192-168-111-201</td></tr>
-  <tr><td>OLT IP address</td><td>Enter for 192.168.111.201</td></tr>
   <tr><td>SNMP read-only community (hidden)</td><td>the community</td></tr>
-  <tr><td>SQL Server name or IP</td><td>192.168.7.52</td></tr>
-  <tr><td>SQL login</td><td>Enter for svc_vsol_snmp_collector</td></tr>
-  <tr><td>Password for SQL login (hidden)</td><td>the password</td></tr>
-  <tr><td>Set up e-mail alerts now? (y/N)</td><td>N, or y to enter SMTP server, port, login, password, sender and recipients</td></tr>
+  <tr><td>Password for SQL login svc_vsol_snmp_collector (hidden)</td><td>the password</td></tr>
+  <tr><td>Set up e-mail alerts now? (y/N)</td><td>N, or y to enter recipients, SMTP server, login, password and sender</td></tr>
 </table>
-<p>If <code>appsettings.Production.json</code> already exists (for example on a reinstall), it is used as it is and nothing
-is asked. Add <code>-Reconfigure</code> to answer the questions again (the old file is kept as <code>.bak</code>).</p>
+<p>The instance name, OLT IP (192.168.111.201), SQL server (192.168.7.52), database and login are already in the file, so
+they are not asked. It prints the values it uses so you can check them. To change them, edit the file or pass
+<code>-OltIp</code>, <code>-SqlServer</code>, <code>-SqlUser</code> or <code>-InstanceName</code>.</p>
+<p>Once all values are filled in, the file is used as it is (also on a reinstall). <code>-Reconfigure</code> asks for
+everything again; the old file is kept as <code>.bak</code>.</p>
 
 <h3>6.2 What it does</h3>
 <ol>
@@ -206,27 +211,45 @@ or startup type.</p>
 </table>
 
 <h3>7.1 appsettings.Production.json</h3>
-<p>The installer writes this file for you (section 6). For a manual install, or to change it later, it looks like this
-(<code>C:\Services\VSOL-OLT1\appsettings.Production.json</code>):</p>
+<p>This file comes with the publish folder (<code>C:\Services\VSOL-OLT1\appsettings.Production.json</code>):</p>
 <pre><code>{
+  "_Instructions": "Server-only settings. Replace every value in &lt;angle brackets&gt; ...",
+  "Polling": {
+    "InstanceName": "vsol-v1600gt-192-168-111-201"
+  },
   "Snmp": {
     "TargetIp": "192.168.111.201",
-    "Community": "&lt;read-only community&gt;"
+    "Community": "&lt;SNMP read-only community&gt;"
   },
   "ConnectionStrings": {
-    "SnmpDb": "Server=192.168.7.52;Database=SNMPDB;User Id=svc_vsol_snmp_collector;Password=&lt;password&gt;;TrustServerCertificate=True"
+    "SnmpDb": "Server=192.168.7.52;Database=SNMPDB;User Id=svc_vsol_snmp_collector;Password=&lt;SQL password&gt;;TrustServerCertificate=True"
+  },
+  "Notifications": {
+    "Enabled": false,
+    "Recipients": [ "&lt;alert recipient e-mail&gt;" ]
   },
   "SmtpEmail": {
-    "Host": "&lt;smtp server&gt;",
-    "Username": "&lt;smtp login&gt;",
-    "Password": "&lt;smtp password&gt;",
-    "FromEmail": "&lt;sender address&gt;"
+    "Host": "&lt;SMTP server&gt;",
+    "Port": 587,
+    "EnableSsl": true,
+    "Username": "&lt;SMTP login&gt;",
+    "Password": "&lt;SMTP password&gt;",
+    "FromEmail": "&lt;sender e-mail address&gt;"
   }
 }</code></pre>
-<p>The <code>SmtpEmail</code> part is only needed for e-mail alerts (section 18). Leave it out if you do not use them.</p>
+<table>
+  <tr><th>Value to replace</th><th>Needed</th></tr>
+  <tr><td><code>&lt;SNMP read-only community&gt;</code></td><td>Always</td></tr>
+  <tr><td><code>&lt;SQL password&gt;</code> (inside the connection string; also check Server and User Id)</td><td>Always</td></tr>
+  <tr><td><code>&lt;alert recipient e-mail&gt;</code>, <code>&lt;SMTP server&gt;</code>, <code>&lt;SMTP login&gt;</code>, <code>&lt;SMTP password&gt;</code>, <code>&lt;sender e-mail address&gt;</code></td><td>Only if you set <code>Notifications:Enabled</code> to <code>true</code></td></tr>
+</table>
+<p>Also check <code>InstanceName</code> and <code>TargetIp</code>: they are filled in for the first OLT and must change for another OLT.
+The collector refuses to start while a needed value still has a <code>&lt;...&gt;</code> placeholder, and names the setting,
+for example <code>Snmp:Community still has a &lt;...&gt; placeholder</code>.</p>
 <ul>
   <li>Save it as UTF-8 and make sure Notepad did not add <code>.txt</code> to the name.</li>
-  <li>If the password contains <code>"</code> or <code>\</code>, write them as <code>\"</code> and <code>\\</code> (JSON rules).</li>
+  <li>If the password contains <code>"</code> or <code>\</code>, write them as <code>\"</code> and <code>\\</code> (JSON rules).
+  If the SQL password contains <code>;</code>, put it in single quotes: <code>Password='a;b'</code>. The installer handles both for you.</li>
   <li><code>TrustServerCertificate=True</code> is needed when SQL Server uses its own self-signed certificate. Use the same options as your working dev connection string.</li>
 </ul>
 
@@ -334,6 +357,10 @@ $dir  = 'C:\Services\VSOL-OLT1'
 Stop-Service $name
 robocopy C:\temp\VSOL-publish $dir /E /XF appsettings.Production.json
 Start-Service $name</code></pre>
+<div class="warn">Every publish folder contains the <b>placeholder</b> <code>appsettings.Production.json</code>. Do not copy a new publish
+folder over an installed one with Explorer or <code>xcopy</code>: it would replace your real settings, and the service would stop
+with placeholder errors. Use the robocopy command above (<code>/XF appsettings.Production.json</code> skips it). If it happens,
+the installer's last backup is <code>appsettings.Production.json.bak</code>.</div>
 <div class="warn">Do not use <code>robocopy /MIR</code>. It deletes files that are not in the publish folder, which includes
 <code>appsettings.Production.json</code> and the <code>logs</code> folder. If you changed <code>appsettings.json</code> on the
 server, the copy overwrites it; make the same change again or keep it in the repo.</div>

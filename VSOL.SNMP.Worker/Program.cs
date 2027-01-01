@@ -66,6 +66,8 @@ if (notifications.Enabled || testEmail)
     startupErrors.AddRange(notifications.Validate());
     startupErrors.AddRange(smtp.Validate());
 }
+// The shipped appsettings.Production.json has "<...>" placeholders; refuse to run with any still in place.
+startupErrors.AddRange(PlaceholderCheck.Find(builder.Configuration, notifications.Enabled || testEmail));
 if (startupErrors.Count > 0)
 {
     foreach (var error in startupErrors) Log.Error("Configuration error: {Error}", error);

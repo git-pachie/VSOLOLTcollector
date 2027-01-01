@@ -59,8 +59,11 @@ cd C:\Services\VSOL-OLT1
 .\install-service.cmd -ServiceName VSOL-OLT1 -Start
 ```
 
-The installer asks for the OLT IP, community, SQL server, login and password (and optionally SMTP), writes
-`appsettings.Production.json`, checks the database and OLT, and creates and starts the service. Options include
+The publish folder includes `appsettings.Production.json` with every section in place and the values to replace in
+`<angle brackets>` (SNMP community, SQL password, and the SMTP values if e-mail alerts are used). Edit it first, or
+let the installer ask for the values that are still `<...>`; it keeps what you filled in. The installer then checks
+the database and OLT and creates and starts the service. The collector refuses to start while a needed value is
+still a placeholder. Options include
 `-StartupType Automatic|AutomaticDelayed|Manual|Disabled`, `-Account Virtual|LocalService|NetworkService|LocalSystem|DOMAIN\user|DOMAIN\gmsa$`,
 `-DisplayName` and `-Email`. Remove with `.\uninstall-service.cmd -ServiceName VSOL-OLT1`. Details:
 `Deployment\VSOL-SNMP-Collector-Installation-Guide.pdf` (section 6) and `DEPLOYMENT_GUIDE.md`.

@@ -8,6 +8,10 @@
   hidden), checks settings, database and OLT, creates the service (name, display name, description, startup type
   Automatic/AutomaticDelayed/Manual/Disabled, account Virtual/LocalService/NetworkService/LocalSystem/domain user/gMSA),
   sets restart on failure and permissions, and optionally starts it.
+- `appsettings.Production.json` template in the publish folder (from `Deployment\`): every section, values to
+  replace in `<angle brackets>`. The installer keeps filled-in values and asks only for remaining placeholders; the
+  Worker refuses to start while a needed value is still a placeholder. `.gitignore` excludes any other
+  `appsettings.Production.json`.
 - `VSOL.SNMP.Worker.exe --validate`: checks configuration, connects to the database (and checks the schema is
   deployed) and reads sysName from the OLT, then exits (0 OK, 2 configuration, 3 database/OLT).
 
