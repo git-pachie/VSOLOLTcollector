@@ -31,8 +31,9 @@ Documentation: `PROJECT_INSTRUCTIONS.md` (scope), `MODULE_TRACKER.md` (status), 
 
 ```powershell
 # 1. Secrets (once per machine; stored outside the repository). Full list: see "Secrets" below.
-dotnet user-secrets set "Snmp:TargetIp" "<OLT IP>" --project VSOL.SNMP.Worker
+#    The OLTs (IP, name) are listed in VSOL.SNMP.Worker\appsettings.json under SNMPDevices.
 dotnet user-secrets set "Snmp:Community" "<read-only community>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SNMPDevices:1:CommunityName" "<OLT2 community>" --project VSOL.SNMP.Worker   # only if it differs
 dotnet user-secrets set "ConnectionStrings:SnmpDb" "Server=<host>;Database=SNMPDB;User Id=<user>;Password=<password>;TrustServerCertificate=True" --project VSOL.SNMP.Worker
 
 # 2. Database (safe to re-run)
@@ -77,14 +78,14 @@ idempotent schema), then `Create-Logins.template.sql` with real passwords.
 From the publish folder, after replacing the `<...>` values in `appsettings.Production.json`:
 
 ```powershell
-.\VSOL.SNMP.Worker.exe --validate      # settings, database and OLT; ends with "Configuration OK" (exit 0)
+.\VSOL.SNMP.Worker.exe --validate      # settings, database and every OLT; ends with "Checked 2 devices: 2 OK, 0 failed"
 .\VSOL.SNMP.Worker.exe --test-email    # one test e-mail with the SmtpEmail settings
-.\VSOL.SNMP.Worker.exe                 # collect every 5 minutes in this window; Ctrl+C to stop
-$env:VSOL_Polling__IntervalSeconds = "60"; .\VSOL.SNMP.Worker.exe    # every minute, for testing
+.\VSOL.SNMP.Worker.exe                 # collect from every OLT in this window; Ctrl+C to stop
 ```
 
-A manual run stops when the window closes or you log off; install the service for 24/7 running. Do not run it
-manually while the service polls the same OLT. After the service is installed, use an Administrator PowerShell
+For faster polls while testing, set `"PollingIntervalSeconds": 60` for the OLT in `appsettings.json` (back to 300
+afterwards). A manual run stops when the window closes or you log off; install the service for 24/7 running. Do not
+run it manually while the service is running. After the service is installed, use an Administrator PowerShell
 (the settings file is then readable only by Administrators and the service).
 
 ## Discovery tool
@@ -109,7 +110,7 @@ RawHex, WalkCategory, SourceIP, CollectedAtUtc). Ctrl+C stops a walk and keeps r
 
 ## What the collector stores
 
-Every `Polling:IntervalSeconds` (default 300):
+For every OLT in `SNMPDevices`, every `PollingIntervalSeconds` (default 300), in parallel:
 
 - OLT: model, name, firmware/hardware version, MAC, device uptime and agent uptime, reachability.
 - PON ports (IF-MIB): name, admin/oper status, traffic counters and bit rate, registered/online/offline ONU counts.
@@ -122,7 +123,8 @@ Every `Polling:IntervalSeconds` (default 300):
 - History for 90 days (configurable), cleaned in batches; current and inventory rows are never deleted.
 
 If the OLT is unreachable or a table cannot be read, last readings are kept and flagged stale; ONUs are never marked
-offline for that reason. Each poll is logged in `SnmpPollingLogs` and in `logs\<instance>-<date>.log`.
+offline for that reason. Each poll is logged in `SnmpPollingLogs` and in `logs\vsol-snmp-collector-<date>.log`
+(each line names its OLT).
 
 ## Secrets
 
@@ -130,8 +132,9 @@ Never stored in source files, logs or CSV exports.
 
 | Key | Used by | Development | Production |
 |---|---|---|---|
-| `Snmp:TargetIp` | Discovery, Worker | user-secrets | `appsettings.Production.json` |
-| `Snmp:Community` | Discovery, Worker | user-secrets | `appsettings.Production.json` |
+| `Snmp:Community` (shared by all OLTs) | Discovery, Worker | user-secrets | `appsettings.Production.json` |
+| `SNMPDevices:<n>:CommunityName` (one OLT, optional) | Worker | user-secrets | `appsettings.Production.json`, same array position |
+| `Snmp:TargetIp` | Discovery only (the Worker uses `SNMPDevices`) | user-secrets | — |
 | `ConnectionStrings:SnmpDb` | Worker, Tests, Deploy script | user-secrets | `appsettings.Production.json` |
 | `SmtpEmail:Host`, `Username`, `Password`, `FromEmail` | Worker (e-mail alerts) | user-secrets | `appsettings.Production.json` |
 
@@ -144,9 +147,10 @@ Run from the solution folder. Discovery, Worker and Tests share one store (`User
 35941915-6f0b-49db-8a42-e58d291b4340), so each value is set once.
 
 ```powershell
-# OLT and database
-dotnet user-secrets set "Snmp:TargetIp" "192.168.111.201" --project VSOL.SNMP.Worker
+# OLTs and database (OLT IPs and names come from SNMPDevices in appsettings.json)
 dotnet user-secrets set "Snmp:Community" "<read-only community>" --project VSOL.SNMP.Worker
+dotnet user-secrets set "SNMPDevices:1:CommunityName" "<OLT2 community>" --project VSOL.SNMP.Worker   # only if OLT2's differs
+dotnet user-secrets set "Snmp:TargetIp" "192.168.111.201" --project VSOL.SNMP.Worker                 # Discovery tool only
 dotnet user-secrets set "ConnectionStrings:SnmpDb" "Server=192.168.7.52;Database=SNMPDB;User Id=<user>;Password=<password>;TrustServerCertificate=True" --project VSOL.SNMP.Worker
 
 # E-mail alerts (SMTP login)

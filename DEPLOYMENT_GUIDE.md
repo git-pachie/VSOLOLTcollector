@@ -41,21 +41,20 @@ Verified on SNMPDB with test users in each role (10 allow/deny checks). Then, as
 ## 3. Publish
 
 ```powershell
-dotnet publish .\VSOL.SNMP.Worker -c Release -o C:\Services\VSOL-SNMP\olt-192-168-111-201
+dotnet publish .\VSOL.SNMP.Worker -c Release -r win-x64 --self-contained -o C:\temp\VSOL-publish-new
 ```
 
-Add `-r win-x64 --self-contained` if the .NET runtime is not installed on the server.
+Copy the folder to its final place on the server, for example `C:\WebApps\VSOL-SNMP-Collector`.
 
-## 4. Per-instance settings
+## 4. Settings
 
-Edit `appsettings.json` in the publish folder, or add `appsettings.Production.json` next to it:
+`appsettings.json` (in git, no secrets) holds the OLT list and normal settings; `appsettings.Production.json`
+(server only) holds the secrets and overrides values of the same name:
 
 | Setting | Meaning |
 |---|---|
-| Polling:InstanceName | Unique name for this OLT, for example `vsol-v1600gt-192-168-111-201`. Also the log file name |
-| Polling:IntervalSeconds | Poll interval, default 300 |
-| Snmp:TargetIp | OLT management IP |
-| Snmp:TimeoutMs, Retries, MaxRepetitions, MaxDurationSeconds | SNMP limits per request and per walk |
+| SNMPDevices | The OLTs to poll: Identifier, TargetIp, InstanceName, PollingIntervalSeconds and SNMP limits per OLT (section 9) |
+| Snmp:Community | Shared SNMP community (appsettings.Production.json); per-OLT `SNMPDevices:<n>:CommunityName` overrides it |
 | Retention:HistoryDays, BatchSize, RunIntervalHours | History cleanup |
 | Alerts:LowRxPowerDbm, HighRxPowerDbm | Rx power alert thresholds |
 | Notifications:Enabled, Recipients, AlertTypes | E-mail alerts (off by default); recipients; which alert types to e-mail (empty = all) |
@@ -65,7 +64,7 @@ Edit `appsettings.json` in the publish folder, or add `appsettings.Production.js
 
 Check SMTP settings with `VSOL.SNMP.Worker.exe --test-email` (sends one e-mail to the recipients and exits; 0 = sent).
 | OidMappings | OIDs collected; see OID_MAPPING.md. Only `Enabled: true` entries are polled |
-| Logging:Folder | Log folder; empty means `logs` next to the executable |
+| Logging:Folder, FileName | Log folder (empty = `logs` next to the executable) and file name (`vsol-snmp-collector`) |
 
 Secrets (SNMP community, connection string, SMTP login) go in `appsettings.Production.json` next to the executable,
 which exists only on the server and is never committed. The installer (step 5) writes it. Environment variables with
@@ -139,7 +138,7 @@ From the install or publish folder (Administrator PowerShell once the service is
 | `.\VSOL.SNMP.Worker.exe --validate` | Checks settings, database and OLT; exit 0 OK, 2 setting, 3 database/OLT |
 | `.\VSOL.SNMP.Worker.exe --test-email` | Sends one test e-mail |
 | `.\VSOL.SNMP.Worker.exe` | Collects in the console until Ctrl+C |
-| `$env:VSOL_Polling__IntervalSeconds = "60"` before it | Polls every minute (testing) |
+| `"PollingIntervalSeconds": 60` for the OLT in appsettings.json | Polls that OLT every minute (testing; set back to 300) |
 
 Stop the service first if it is installed (`Stop-Service VSOL-OLT1`), so the same OLT is not polled twice.
 
@@ -169,7 +168,20 @@ Copy the new files over the folder without touching the settings file, for examp
 folder contains the placeholder `appsettings.Production.json`; copying it over an install replaces the real settings.
 
 Order: stop the service, run `VSOL-SNMP-Database.sql` (or `Deploy-Database.ps1`) if the database changed, copy the
-files as above, start the service.
+files as above, start the service. The copy replaces `appsettings.json`, including `SNMPDevices`: keep the OLT list in
+the repo, or also exclude `appsettings.json`.
+
+### From one service per OLT (1.2) to one service for all OLTs (1.3)
+
+1. `uninstall-service.cmd -ServiceName <old name>` for each old service (files and data stay); stop console runs.
+2. Copy the new build to one folder, for example `C:\WebApps\VSOL-SNMP-Collector`, and copy one old
+   `appsettings.Production.json` into it (its old `Polling`/`Snmp:TargetIp` values are ignored; `Snmp:Community`, the
+   connection string and SMTP are used).
+3. `VSOL.SNMP.Worker.exe --validate` must report `Checked N devices: N OK`. An OLT that `did not answer SNMP` needs its
+   own `CommunityName` at its `SNMPDevices` position in appsettings.Production.json.
+4. `install-service.cmd -ServiceName VSOL-SNMP-Collector -Start`.
+
+An OLT keeps its history when its `InstanceName` is unchanged.
 
 ## 9. More OLTs (SNMPDevices)
 
