@@ -22,6 +22,8 @@ public sealed class NotificationDispatcher(
 {
     private int? _oltId;
 
+    public string InstanceName => instanceName;
+
     /// <summary>Returns the number of notifications e-mailed.</summary>
     public async Task<int> RunOnceAsync(CancellationToken cancellationToken)
     {

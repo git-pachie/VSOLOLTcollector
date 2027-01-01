@@ -2,7 +2,8 @@
 
 A .NET 9 service that polls a VSOL GPON OLT over SNMP v2c (read-only) and stores OLT, PON port and ONU inventory,
 status, optical readings and traffic in SQL Server. The existing web application reads the data through SQL views and
-stored procedures. One OLT per instance. No API, frontend, MikroTik integration or SNMP writes.
+stored procedures. One service polls every OLT listed in `SNMPDevices` (V1600GT and V1600GS). No API, frontend,
+MikroTik integration or SNMP writes.
 
 Validated against a VSOL V1600GT (HW V3.2.2, FW V1.0.1R) at 192.168.111.201 with 2 PON ports and 17 ONUs.
 
@@ -67,6 +68,24 @@ still a placeholder. Options include
 `-StartupType Automatic|AutomaticDelayed|Manual|Disabled`, `-Account Virtual|LocalService|NetworkService|LocalSystem|DOMAIN\user|DOMAIN\gmsa$`,
 `-DisplayName` and `-Email`. Remove with `.\uninstall-service.cmd -ServiceName VSOL-OLT1`. Details:
 `Deployment\VSOL-SNMP-Collector-Installation-Guide.pdf` (section 6) and `DEPLOYMENT_GUIDE.md`.
+
+Database: run `Database\Deployment\VSOL-SNMP-Database.sql` in SSMS with the target database selected (complete,
+idempotent schema), then `Create-Logins.template.sql` with real passwords.
+
+### Run manually (without installing a service)
+
+From the publish folder, after replacing the `<...>` values in `appsettings.Production.json`:
+
+```powershell
+.\VSOL.SNMP.Worker.exe --validate      # settings, database and OLT; ends with "Configuration OK" (exit 0)
+.\VSOL.SNMP.Worker.exe --test-email    # one test e-mail with the SmtpEmail settings
+.\VSOL.SNMP.Worker.exe                 # collect every 5 minutes in this window; Ctrl+C to stop
+$env:VSOL_Polling__IntervalSeconds = "60"; .\VSOL.SNMP.Worker.exe    # every minute, for testing
+```
+
+A manual run stops when the window closes or you log off; install the service for 24/7 running. Do not run it
+manually while the service polls the same OLT. After the service is installed, use an Administrator PowerShell
+(the settings file is then readable only by Administrators and the service).
 
 ## Discovery tool
 

@@ -8,9 +8,6 @@ namespace VSOL.SNMP.Worker;
 /// </summary>
 public static partial class PlaceholderCheck
 {
-    private static readonly string[] AlwaysRequired =
-        ["Polling:InstanceName", "Snmp:TargetIp", "Snmp:Community", "ConnectionStrings:SnmpDb"];
-
     private static readonly string[] EmailRequired =
         ["SmtpEmail:Host", "SmtpEmail:Username", "SmtpEmail:Password", "SmtpEmail:FromEmail"];
 
@@ -19,15 +16,25 @@ public static partial class PlaceholderCheck
 
     public static bool HasPlaceholder(string? value) => value is not null && Placeholder().IsMatch(value);
 
-    public static IReadOnlyList<string> Find(IConfiguration configuration, bool emailInUse)
+    public static IReadOnlyList<string> Find(IConfiguration configuration, IReadOnlyList<CollectorDevice> devices, bool emailInUse)
     {
-        var keys = AlwaysRequired.AsEnumerable();
+        var problems = new List<string>();
+
+        // Per device: the values actually used (after the shared Snmp:Community fallback).
+        foreach (var device in devices)
+        {
+            if (HasPlaceholder(device.Polling.InstanceName)) problems.Add(Message($"{device.Name}: InstanceName"));
+            if (HasPlaceholder(device.Snmp.TargetIp)) problems.Add(Message($"{device.Name}: TargetIp"));
+            if (HasPlaceholder(device.Snmp.Community)) problems.Add(Message($"{device.Name}: community ({device.CommunityKey})"));
+        }
+
+        var keys = new List<string> { "ConnectionStrings:SnmpDb" };
         if (emailInUse)
-            keys = keys.Concat(EmailRequired)
-                .Concat(configuration.GetSection("Notifications:Recipients").GetChildren().Select(c => c.Path));
-        return keys
-            .Where(key => HasPlaceholder(configuration[key]))
-            .Select(key => $"{key} still has a <...> placeholder. Replace it in appsettings.Production.json (or run install-service.cmd).")
-            .ToList();
+            keys.AddRange(EmailRequired.Concat(configuration.GetSection("Notifications:Recipients").GetChildren().Select(c => c.Path)));
+        problems.AddRange(keys.Where(key => HasPlaceholder(configuration[key])).Select(Message));
+        return problems;
+
+        static string Message(string setting) =>
+            $"{setting} still has a <...> placeholder. Replace it in appsettings.Production.json (or run install-service.cmd).";
     }
 }

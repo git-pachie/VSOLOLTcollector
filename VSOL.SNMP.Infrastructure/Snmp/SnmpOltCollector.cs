@@ -24,6 +24,10 @@ public sealed class SnmpOltCollector : IOltCollector
     private readonly SnmpWalker _walker;
     private readonly uint[] _tablePrefix;
     private readonly Regex _ifNamePattern;
+    /// <summary>TableIndexPrefix "auto": V1600GT tables use 0.pon.onu, V1600GS tables pon.onu.</summary>
+    private readonly bool _autoPrefix;
+    /// <summary>GET prefix found by auto-detection ("0." or ""); kept for the life of the collector.</summary>
+    private string? _detectedPrefix;
 
     public SnmpOltCollector(ISnmpTransport transport, WalkSettings walkSettings, IReadOnlyList<OidMapping> mappings, PollingOptions polling)
     {
@@ -32,7 +36,8 @@ public sealed class SnmpOltCollector : IOltCollector
         _mappings = mappings;
         _polling = polling;
         _walker = new SnmpWalker(transport, walkSettings);
-        _tablePrefix = polling.TableIndexPrefix.Length == 0 ? [] : polling.TableIndexPrefix.Split('.').Select(uint.Parse).ToArray();
+        _autoPrefix = PollingOptions.IsAutoPrefix(polling.TableIndexPrefix);
+        _tablePrefix = _autoPrefix || polling.TableIndexPrefix.Length == 0 ? [] : polling.TableIndexPrefix.Split('.').Select(uint.Parse).ToArray();
         _ifNamePattern = new Regex(polling.IfNamePattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     }
 
@@ -143,8 +148,10 @@ public sealed class SnmpOltCollector : IOltCollector
     /// </summary>
     private string? GetOnuTableColumns(List<OidMapping> columns, Dictionary<string, RowData> rows, Context context, CancellationToken token)
     {
-        var prefix = _polling.TableIndexPrefix.Length == 0 ? "" : _polling.TableIndexPrefix + ".";
-        var onus = context.Interfaces!.Values.Where(v => v.Onu is not null).Distinct().OrderBy(v => v.Pon).ThenBy(v => v.Onu);
+        var onus = context.Interfaces!.Values.Where(v => v.Onu is not null).Distinct().OrderBy(v => v.Pon).ThenBy(v => v.Onu).ToList();
+        var prefix = _autoPrefix
+            ? DetectPrefix(columns[0], onus, context, token)
+            : _polling.TableIndexPrefix.Length == 0 ? "" : _polling.TableIndexPrefix + ".";
         foreach (var (pon, onu) in onus)
         {
             var key = $"{pon}.{onu}";
@@ -195,6 +202,32 @@ public sealed class SnmpOltCollector : IOltCollector
         return null;
     }
 
+    /// <summary>
+    /// TableIndexPrefix "auto": asks one column of up to three ONUs with both index styles in one GET and keeps the
+    /// style that answers ("0." = V1600GT, "" = V1600GS). Falls back to "0." for this poll if nothing answers.
+    /// </summary>
+    private string DetectPrefix(OidMapping column, IReadOnlyList<(int Pon, int? Onu)> onus, Context context, CancellationToken token)
+    {
+        if (_detectedPrefix is not null) return _detectedPrefix;
+        foreach (var (pon, onu) in onus.Take(3))
+        {
+            var withZero = new ObjectIdentifier($"{column.Oid}.0.{pon}.{onu}");
+            var without = new ObjectIdentifier($"{column.Oid}.{pon}.{onu}");
+            IList<Variable> answer;
+            try { answer = GetManyWithRetry([withZero, without], context, token); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is SnmpDecodeException or SnmpAgentErrorException || IsTransient(ex)) { continue; }
+
+            context.AnyResponse = true;
+            if (answer.Any(v => v.Id.Equals(withZero) && HasValue(v))) return _detectedPrefix = "0.";
+            if (answer.Any(v => v.Id.Equals(without) && HasValue(v))) return _detectedPrefix = "";
+        }
+        return "0.";
+
+        static bool HasValue(Variable v) =>
+            v.Data.TypeCode is not (SnmpType.NoSuchInstance or SnmpType.NoSuchObject or SnmpType.EndOfMibView or SnmpType.Null);
+    }
+
     private IList<Variable> GetManyWithRetry(IList<ObjectIdentifier> oids, Context context, CancellationToken token)
     {
         for (var attempt = 0; ; attempt++)
@@ -218,6 +251,12 @@ public sealed class SnmpOltCollector : IOltCollector
     /// <summary>Table index: remove the configured prefix, then PonOnu (last two arcs) or Composite (one arc).</summary>
     private (int Pon, int? Onu)? FromTableIndex(MappingScope scope, uint[] suffix)
     {
+        if (_autoPrefix && _polling.OnuIndexMode == OnuIndexMode.PonOnu && scope == MappingScope.Onu)
+        {
+            // 0.pon.onu (V1600GT) or pon.onu (V1600GS). Other three-arc rows, such as the V1600GT header row 1.1.1, are skipped.
+            if (suffix.Length == 3 && suffix[0] == 0) suffix = suffix[1..];
+            else if (suffix.Length != 2) return null;
+        }
         if (suffix.Length < _tablePrefix.Length || !suffix.AsSpan(0, _tablePrefix.Length).SequenceEqual(_tablePrefix)) return null;
         var index = suffix[_tablePrefix.Length..];
         if (index.Length == 0 || index.Any(a => a > int.MaxValue)) return null;

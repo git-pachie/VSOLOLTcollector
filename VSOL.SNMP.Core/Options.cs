@@ -31,23 +31,27 @@ public sealed class PollingOptions
 
     /// <summary>
     /// Leading index arcs that table rows must start with; they are removed before decoding PON/ONU.
-    /// The V1600GT uses index 0.pon.onu and returns a column-name row at 1.1.1, so "0" keeps only real rows.
+    /// The V1600GT uses index 0.pon.onu (and returns a column-name row at 1.1.1); the V1600GS uses pon.onu.
+    /// "auto" (default) detects the style from the OLT; "0" or "" force one.
     /// </summary>
-    public string TableIndexPrefix { get; set; } = "";
+    public string TableIndexPrefix { get; set; } = "auto";
+
+    public static bool IsAutoPrefix(string? prefix) => string.Equals(prefix, "auto", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Regex applied to IF-MIB ifName for IfIndex mappings. Group "pon" is required; group "onu" marks an ONU interface.
     /// V1600GT names: "GPON0/1" (PON port) and "GPON0/1:7" (ONU 7 on PON 1).
+    /// V1600GS names: "GPON0/1" (PON port) and "GPON01ONU7 &lt;ONU name&gt;" (ONU 7 on PON 1).
     /// </summary>
-    public string IfNamePattern { get; set; } = @"^GPON\d+/(?<pon>\d+)(?::(?<onu>\d+))?$";
+    public string IfNamePattern { get; set; } = @"^GPON(?:\d+/(?<pon>\d+)(?::(?<onu>\d+))?|\d(?<pon>\d+)ONU(?<onu>\d+)(?:\s.*)?)$";
 
     public IReadOnlyList<string> Validate()
     {
         var errors = new List<string>();
         if (string.IsNullOrWhiteSpace(InstanceName) || InstanceName.Length > 100) errors.Add("Polling:InstanceName is required (max 100 characters).");
         if (IntervalSeconds is < 30 or > 86400) errors.Add("Polling:IntervalSeconds must be 30-86400.");
-        if (TableIndexPrefix.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(TableIndexPrefix, @"^\d+(\.\d+)*$"))
-            errors.Add("Polling:TableIndexPrefix must be empty or dotted numbers, for example \"0\".");
+        if (TableIndexPrefix.Length > 0 && !IsAutoPrefix(TableIndexPrefix) && !System.Text.RegularExpressions.Regex.IsMatch(TableIndexPrefix, @"^\d+(\.\d+)*$"))
+            errors.Add("Polling:TableIndexPrefix must be \"auto\", empty or dotted numbers, for example \"0\".");
         try
         {
             var regex = new System.Text.RegularExpressions.Regex(IfNamePattern);

@@ -42,7 +42,7 @@ value on the server only. Never send the filled-in files by e-mail or commit the
   <li>Copy to the server</li>
   <li><b>Install the Windows Service (one command)</b></li>
   <li>The two appsettings files</li>
-  <li>Test run in a console (optional)</li>
+  <li>Run manually (without installing a service)</li>
   <li>Manual install (without the installer)</li>
   <li>Verify</li>
   <li>Daily operation</li>
@@ -56,13 +56,15 @@ value on the server only. Never send the filled-in files by e-mail or commit the
 </ol>
 
 <h2>1. What gets installed</h2>
-<p>The collector (<code>VSOL.SNMP.Worker.exe</code>) polls one OLT over SNMP v2c (read-only) every 5 minutes and saves
-OLT, PON port and ONU data (status, Rx/Tx optical power and more) into SQL Server. One service polls one OLT.</p>
+<p>The collector (<code>VSOL.SNMP.Worker.exe</code>) polls your OLTs over SNMP v2c (read-only) every 5 minutes and saves
+OLT, PON port and ONU data (status, Rx/Tx optical power and more) into SQL Server. <b>One service polls every OLT</b>
+listed in <code>SNMPDevices</code> in <code>appsettings.json</code> (section 15); each OLT is polled on its own schedule, in parallel.
+V1600GT and V1600GS are both supported without model-specific settings.</p>
 <table>
   <tr><th>Item</th><th>Value used in this guide</th></tr>
-  <tr><td>Install folder</td><td><code>C:\Services\VSOL-OLT1</code></td></tr>
-  <tr><td>Windows Service name</td><td><code>VSOL-OLT1</code></td></tr>
-  <tr><td>Service account</td><td><code>NT SERVICE\VSOL-OLT1</code> (virtual account, no password)</td></tr>
+  <tr><td>Install folder</td><td><code>C:\Services\VSOL-SNMP-Collector</code></td></tr>
+  <tr><td>Windows Service name</td><td><code>VSOL-SNMP-Collector</code></td></tr>
+  <tr><td>Service account</td><td><code>NT SERVICE\VSOL-SNMP-Collector</code> (virtual account, no password)</td></tr>
   <tr><td>Settings files</td><td><code>appsettings.json</code> (normal settings) and <code>appsettings.Production.json</code> (secrets)</td></tr>
   <tr><td>Log files</td><td><code>&lt;install folder&gt;\logs\vsol-v1600gt-192-168-111-201-&lt;yyyyMMdd&gt;.log</code> (one per day, 30 kept)</td></tr>
   <tr><td>SQL login for the collector</td><td><code>svc_vsol_snmp_collector</code> (role <code>SnmpCollector</code>)</td></tr>
@@ -89,6 +91,13 @@ Run from the solution folder on the dev PC, with an admin or db_owner connection
 <pre><code>cd C:\temp\VSOL-SNMP-Discovery\VSOL.SNMP.Discovery
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Database\Deployment\Deploy-Database.ps1 -ConnectionString "&lt;admin connection string&gt;"</code></pre>
 <p>Without <code>-ConnectionString</code> the script uses the dev connection string from user-secrets.</p>
+<p><b>Or run one file in SSMS:</b> <code>Database\Deployment\VSOL-SNMP-Database.sql</code> contains the complete schema
+(tables, indexes, views, procedures, function and roles). Connect as a db_owner or sysadmin login, select the database
+(for example SNMPDB) in the toolbar, open the file and press Execute. From a command prompt:
+<code>sqlcmd -S &lt;server&gt; -d SNMPDB -E -b -i VSOL-SNMP-Database.sql</code>. It is safe to run again, never drops or deletes
+anything, and stops without changes if <code>master</code> or another system database is selected. Create the database first
+(<code>CREATE DATABASE SNMPDB;</code>) if it does not exist. After schema changes, rebuild the file with
+<code>Database\Deployment\Build-FullScript.ps1</code>.</p>
 
 <h3>3.2 Create the collector login</h3>
 <p>Open <code>Database\Deployment\Create-Logins.template.sql</code> in SSMS, replace both <code>&lt;strong password&gt;</code>
@@ -106,17 +115,24 @@ and can change or delete everything.</div>
 dotnet test VSOL.SNMP.Discovery.sln
 dotnet publish .\VSOL.SNMP.Worker -c Release -r win-x64 --self-contained -o C:\temp\VSOL-publish</code></pre>
 <p>All tests should pass before publishing. <code>--self-contained</code> bundles .NET, so nothing extra is installed on the server.
-The output folder contains <code>VSOL.SNMP.Worker.exe</code> and <code>appsettings.json</code>.</p>
+The output folder contains, among the program files:</p>
+<table>
+  <tr><th>File</th><th>Purpose</th></tr>
+  <tr><td><code>VSOL.SNMP.Worker.exe</code></td><td>The collector (run manually, section 8, or as a service, section 6)</td></tr>
+  <tr><td><code>appsettings.json</code></td><td>Normal settings (section 7.2)</td></tr>
+  <tr><td><code>appsettings.Production.json</code></td><td>Server settings with <code>&lt;...&gt;</code> placeholders to replace (section 7.1)</td></tr>
+  <tr><td><code>install-service.cmd</code>, <code>uninstall-service.cmd</code></td><td>Install or remove the Windows Service (section 6)</td></tr>
+</table>
 
 <h2>5. Copy to the server</h2>
 <p>Copy the whole <code>C:\temp\VSOL-publish</code> folder to the server as:</p>
-<pre><code>C:\Services\VSOL-OLT1\</code></pre>
+<pre><code>C:\Services\VSOL-SNMP-Collector\</code></pre>
 
 <h2>6. Install the Windows Service (one command)</h2>
 <p>The publish folder contains an installer. Open <b>Command Prompt or PowerShell as Administrator</b>, go to the folder
 and run one command:</p>
-<pre><code>cd C:\Services\VSOL-OLT1
-.\install-service.cmd -ServiceName VSOL-OLT1 -Start</code></pre>
+<pre><code>cd C:\Services\VSOL-SNMP-Collector
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -Start</code></pre>
 <p>The service runs from this folder, so copy the folder to its final place first (step 5).</p>
 
 <h3>6.1 The settings file and what it asks</h3>
@@ -134,9 +150,10 @@ must replace is written in <b>&lt;angle brackets&gt;</b> (section 7.1 shows the 
   <tr><td>Password for SQL login svc_vsol_snmp_collector (hidden)</td><td>the password</td></tr>
   <tr><td>Set up e-mail alerts now? (y/N)</td><td>N, or y to enter recipients, SMTP server, login, password and sender</td></tr>
 </table>
-<p>The instance name, OLT IP (192.168.111.201), SQL server (192.168.7.52), database and login are already in the file, so
-they are not asked. It prints the values it uses so you can check them. To change them, edit the file or pass
-<code>-OltIp</code>, <code>-SqlServer</code>, <code>-SqlUser</code> or <code>-InstanceName</code>.</p>
+<p>The OLTs (IP and name of each) come from <code>SNMPDevices</code> in <code>appsettings.json</code> (section 15); the installer
+lists them and does not ask for them. The SNMP community is asked once and used for every OLT without its own
+<code>CommunityName</code>. The SQL server (192.168.7.52), database and login are already in the file. To change them, edit the
+file or pass <code>-SqlServer</code> or <code>-SqlUser</code>.</p>
 <p>Once all values are filled in, the file is used as it is (also on a reinstall). <code>-Reconfigure</code> asks for
 everything again; the old file is kept as <code>.bak</code>.</p>
 
@@ -155,7 +172,7 @@ everything again; the old file is kept as <code>.bak</code>.</p>
 <h3>6.3 Parameters</h3>
 <table>
   <tr><th>Parameter</th><th>Default</th><th>Meaning</th></tr>
-  <tr><td>-ServiceName</td><td>VSOL-SNMP-Collector</td><td>Windows service name. One per OLT, for example VSOL-OLT1</td></tr>
+  <tr><td>-ServiceName</td><td>VSOL-SNMP-Collector</td><td>Windows service name. One service polls all OLTs in <code>SNMPDevices</code></td></tr>
   <tr><td>-DisplayName</td><td>VSOL SNMP Collector (&lt;name&gt;)</td><td>Name shown in services.msc</td></tr>
   <tr><td>-Description</td><td>(standard text)</td><td>Description shown in services.msc</td></tr>
   <tr><td>-StartupType</td><td>Automatic</td><td><code>Automatic</code>, <code>AutomaticDelayed</code> (about 2 minutes after boot), <code>Manual</code> or <code>Disabled</code></td></tr>
@@ -164,8 +181,7 @@ everything again; the old file is kept as <code>.bak</code>.</p>
       <code>DOMAIN\user</code> asks for the password and grants "Log on as a service"<br>
       <code>DOMAIN\gmsa$</code> group managed service account</td></tr>
   <tr><td>-Start</td><td>off</td><td>Start the service after installing</td></tr>
-  <tr><td>-InstanceName</td><td>from appsettings.json</td><td>Name of this OLT in the database and the log file name</td></tr>
-  <tr><td>-OltIp</td><td>from appsettings.json</td><td>OLT management IP</td></tr>
+  <tr><td>-InstanceName, -OltIp</td><td>from appsettings.json</td><td>Only for an old single-OLT configuration. With <code>SNMPDevices</code> (section 15) the OLTs come from <code>appsettings.json</code> and these are ignored</td></tr>
   <tr><td>-SqlServer</td><td>(asked)</td><td>SQL Server name or IP</td></tr>
   <tr><td>-Database</td><td>SNMPDB</td><td>Database name</td></tr>
   <tr><td>-SqlUser</td><td>(asked)</td><td>SQL login; the password is always asked, hidden</td></tr>
@@ -179,24 +195,24 @@ everything again; the old file is kept as <code>.bak</code>.</p>
 
 <h3>6.4 Examples</h3>
 <pre><code># Simplest: virtual account, automatic start, answer the questions, start now
-.\install-service.cmd -ServiceName VSOL-OLT1 -Start
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -Start
 
 # Everything except passwords on the command line, delayed start
-.\install-service.cmd -ServiceName VSOL-OLT1 -OltIp 192.168.111.201 -SqlServer 192.168.7.52 -SqlUser svc_vsol_snmp_collector -StartupType AutomaticDelayed -Start
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -SqlServer 192.168.7.52 -SqlUser svc_vsol_snmp_collector -StartupType AutomaticDelayed -Start
 
 # Domain account with Windows login to SQL Server, and e-mail alerts
-.\install-service.cmd -ServiceName VSOL-OLT1 -Account CONTOSO\svc-vsol -WindowsAuth -SqlServer 192.168.7.52 -Email -Start
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -Account CONTOSO\svc-vsol -WindowsAuth -SqlServer 192.168.7.52 -Email -Start
 
 # Install now, start later by hand
-.\install-service.cmd -ServiceName VSOL-OLT1 -StartupType Manual</code></pre>
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -StartupType Manual</code></pre>
 
 <h3>6.5 Remove or reinstall</h3>
-<pre><code>.\uninstall-service.cmd -ServiceName VSOL-OLT1</code></pre>
+<pre><code>.\uninstall-service.cmd -ServiceName VSOL-SNMP-Collector</code></pre>
 <p>This stops and removes only the service. The folder, <code>appsettings.Production.json</code>, logs and database data stay,
 so running <code>install-service.cmd</code> again reinstalls it with the same settings, for example to change the account
 or startup type.</p>
 <div class="note">Change settings later by editing <code>appsettings.Production.json</code> (as Administrator) and running
-<code>Restart-Service VSOL-OLT1</code>, or run <code>uninstall-service.cmd</code> and then
+<code>Restart-Service VSOL-SNMP-Collector</code>, or run <code>uninstall-service.cmd</code> and then
 <code>install-service.cmd ... -Reconfigure</code>.</div>
 
 <h2>7. The two appsettings files</h2>
@@ -211,7 +227,7 @@ or startup type.</p>
 </table>
 
 <h3>7.1 appsettings.Production.json</h3>
-<p>This file comes with the publish folder (<code>C:\Services\VSOL-OLT1\appsettings.Production.json</code>):</p>
+<p>This file comes with the publish folder (<code>C:\Services\VSOL-SNMP-Collector\appsettings.Production.json</code>):</p>
 <pre><code>{
   "_Instructions": "Server-only settings. Replace every value in &lt;angle brackets&gt; ...",
   "Polling": {
@@ -269,23 +285,51 @@ for example <code>Snmp:Community still has a &lt;...&gt; placeholder</code>.</p>
 <div class="note">Do not change <code>OidMappings</code> or the <code>Polling:OnuTableAccess</code> / <code>IfNamePattern</code> values
 unless the OLT model or firmware changes. They were verified against this V1600GT.</div>
 
-<h2>8. Test run in a console (optional)</h2>
-<p>The installer already checks the database and the OLT. To also see a full poll before installing, run it by hand
-(elevated, with the service stopped or not yet installed):</p>
-<pre><code>cd C:\Services\VSOL-OLT1
-.\VSOL.SNMP.Worker.exe</code></pre>
-<p>Wait for a line like:</p>
-<pre><code>Poll of vsol-v1600gt-192-168-111-201 finished: Success ...</code></pre>
-<p>Then press <b>Ctrl+C</b>. If a setting is missing or wrong, the program stops at once, lists each problem as
-<code>Configuration error: ...</code> and exits with code 2. Secret values are never printed. See section 14 for other errors.</p>
-<p>Quick check without polling: <code>.\VSOL.SNMP.Worker.exe --validate</code> (settings, database and OLT; exit code 0 = all OK).</p>
+<h2>8. Run manually (without installing a service)</h2>
+<p>You can test or run the collector straight from the folder, before or instead of installing the service.
+First replace the <code>&lt;...&gt;</code> values in <code>appsettings.Production.json</code> (section 7.1): at least the SNMP
+community and the SQL password, plus the SMTP values if you want to test e-mail. Then open PowerShell in the folder.</p>
+
+<h3>8.1 Check settings, database and OLT</h3>
+<pre><code>cd C:\Services\VSOL-SNMP-Collector
+.\VSOL.SNMP.Worker.exe --validate</code></pre>
+<p>This does not poll or write data. It ends with <code>Configuration OK for ...</code> (exit code 0), or names what is
+wrong: a setting (exit code 2), the database login or schema, or an OLT that does not answer (exit code 3).</p>
+
+<h3>8.2 Send a test e-mail</h3>
+<pre><code>.\VSOL.SNMP.Worker.exe --test-email</code></pre>
+<p>Sends one e-mail to <code>Notifications:Recipients</code> with the <code>SmtpEmail</code> settings. See section 18.2.</p>
+
+<h3>8.3 Run the collector in the console</h3>
+<pre><code>.\VSOL.SNMP.Worker.exe</code></pre>
+<p>It polls at once and then every 5 minutes, and saves to the database exactly like the service. Within about a minute:</p>
+<pre><code>[..] Polling vsol-v1600gt-192-168-111-201 every 00:05:00
+[..] E-mail notifications on: 1 recipients, ...          (or "off")
+[..] Poll of vsol-v1600gt-192-168-111-201 finished: Success, PON 2, ONU 17, ...</code></pre>
+<table>
+  <tr><th>To</th><th>Do</th></tr>
+  <tr><td>Stop</td><td>Press <b>Ctrl+C</b> (or close the window)</td></tr>
+  <tr><td>Poll every minute while testing</td><td><code>$env:VSOL_Polling__IntervalSeconds = "60"</code>, then <code>.\VSOL.SNMP.Worker.exe</code> in the same window</td></tr>
+  <tr><td>Run in a separate minimized window</td><td><code>Start-Process .\VSOL.SNMP.Worker.exe -WorkingDirectory C:\Services\VSOL-SNMP-Collector -WindowStyle Minimized</code></td></tr>
+  <tr><td>Stop that window</td><td><code>Stop-Process -Name VSOL.SNMP.Worker</code></td></tr>
+  <tr><td>See the log</td><td><code>Get-Content C:\Services\VSOL-SNMP-Collector\logs\*.log -Tail 20</code></td></tr>
+</table>
+<ul>
+  <li>A manual run stops when you close the window or log off. For 24/7 running, install the service (section 6).</li>
+  <li>Do not run it manually while the service is running for the same OLT: both would poll and save the same data.
+  Stop the service first (<code>Stop-Service VSOL-SNMP-Collector</code>).</li>
+  <li>Before the service is installed, a normal PowerShell is enough. After installing, the settings file can be read only
+  by Administrators and the service, so use an <b>Administrator</b> PowerShell for manual runs.</li>
+</ul>
+<p>If a setting is missing or wrong, the program stops at once, lists each problem as <code>Configuration error: ...</code>
+and exits with code 2. Secret values are never printed. See section 14 for other errors.</p>
 
 <h2>9. Manual install (without the installer)</h2>
 <p>Only needed if you cannot use <code>install-service.cmd</code>. This does the same as section 6 by hand.
 Create <code>appsettings.Production.json</code> first (section 7.1), then in an elevated PowerShell:</p>
 <h3>9.1 Create the service</h3>
-<pre><code>$name = 'VSOL-OLT1'
-$dir  = 'C:\Services\VSOL-OLT1'
+<pre><code>$name = 'VSOL-SNMP-Collector'
+$dir  = 'C:\Services\VSOL-SNMP-Collector'
 
 New-Service -Name $name -BinaryPathName "`"$dir\VSOL.SNMP.Worker.exe`"" `
   -DisplayName 'VSOL SNMP Collector (olt-192-168-111-201)' `
@@ -317,11 +361,11 @@ icacls "$dir\appsettings.Production.json" /inheritance:r /grant:r "Administrator
 after the service is created, so this step must come after 9.1. Then <code>Start-Service $name</code>.</p>
 
 <h2>10. Verify</h2>
-<pre><code>Get-Service VSOL-OLT1                                      # Status should be Running
-Get-Content C:\Services\VSOL-OLT1\logs\*.log -Tail 30 -Wait   # Ctrl+C to stop watching</code></pre>
+<pre><code>Get-Service VSOL-SNMP-Collector                                      # Status should be Running
+Get-Content C:\Services\VSOL-SNMP-Collector\logs\*.log -Tail 30 -Wait   # Ctrl+C to stop watching</code></pre>
 <p>Within about a minute the log should show <code>Poll of vsol-v1600gt-192-168-111-201 finished: Success</code>.
 Then check the database in SSMS:</p>
-<pre><code>USE SNMPDB;
+<pre><code>USE SNMPDB;   -- or your production database name, for example SNMPDB_PROD
 SELECT TOP (5) * FROM dbo.SnmpPollingLogs ORDER BY StartedAtUtc DESC;   -- latest polls
 SELECT * FROM dbo.vw_SnmpOltStatus;                                     -- OLT summary
 SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY PonIndex, OnuIndex;         -- every ONU with Rx/Tx</code></pre>
@@ -330,11 +374,11 @@ SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY PonIndex, OnuIndex;         -- every
 <h2>11. Daily operation</h2>
 <table>
   <tr><th>Task</th><th>Command</th></tr>
-  <tr><td>Status</td><td><code>Get-Service VSOL-OLT1</code></td></tr>
-  <tr><td>Stop</td><td><code>Stop-Service VSOL-OLT1</code></td></tr>
-  <tr><td>Start</td><td><code>Start-Service VSOL-OLT1</code></td></tr>
-  <tr><td>Restart (after editing settings)</td><td><code>Restart-Service VSOL-OLT1</code></td></tr>
-  <tr><td>Watch the log</td><td><code>Get-Content C:\Services\VSOL-OLT1\logs\*.log -Tail 30 -Wait</code></td></tr>
+  <tr><td>Status</td><td><code>Get-Service VSOL-SNMP-Collector</code></td></tr>
+  <tr><td>Stop</td><td><code>Stop-Service VSOL-SNMP-Collector</code></td></tr>
+  <tr><td>Start</td><td><code>Start-Service VSOL-SNMP-Collector</code></td></tr>
+  <tr><td>Restart (after editing settings)</td><td><code>Restart-Service VSOL-SNMP-Collector</code></td></tr>
+  <tr><td>Watch the log</td><td><code>Get-Content C:\Services\VSOL-SNMP-Collector\logs\*.log -Tail 30 -Wait</code></td></tr>
 </table>
 <p>Settings are read only at start. After changing either appsettings file, restart the service.</p>
 <p>Poll results in <code>SnmpPollingLogs</code>:</p>
@@ -352,8 +396,8 @@ SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY PonIndex, OnuIndex;         -- every
   <li>Copy the new publish folder to the server, for example to <code>C:\temp\VSOL-publish</code>.</li>
   <li>On the server (elevated):</li>
 </ol>
-<pre><code>$name = 'VSOL-OLT1'
-$dir  = 'C:\Services\VSOL-OLT1'
+<pre><code>$name = 'VSOL-SNMP-Collector'
+$dir  = 'C:\Services\VSOL-SNMP-Collector'
 Stop-Service $name
 robocopy C:\temp\VSOL-publish $dir /E /XF appsettings.Production.json
 Start-Service $name</code></pre>
@@ -366,8 +410,8 @@ the installer's last backup is <code>appsettings.Production.json.bak</code>.</di
 server, the copy overwrites it; make the same change again or keep it in the repo.</div>
 
 <h2>13. Removing the service</h2>
-<pre><code>cd C:\Services\VSOL-OLT1
-.\uninstall-service.cmd -ServiceName VSOL-OLT1</code></pre>
+<pre><code>cd C:\Services\VSOL-SNMP-Collector
+.\uninstall-service.cmd -ServiceName VSOL-SNMP-Collector</code></pre>
 <p>Then delete the install folder if you no longer need the settings and logs. The data in SNMPDB stays.</p>
 
 <h2>14. Troubleshooting</h2>
@@ -380,25 +424,66 @@ server, the copy overwrites it; make the same change again or keep it in the rep
   <tr><td><code>The EXECUTE permission was denied</code></td><td>Login not in role <code>SnmpCollector</code></td><td>Run <code>ALTER ROLE SnmpCollector ADD MEMBER svc_vsol_snmp_collector;</code> in SNMPDB</td></tr>
   <tr><td>SSL / certificate error connecting to SQL</td><td>SQL Server uses a self-signed certificate</td><td>Add <code>TrustServerCertificate=True</code> to the connection string</td></tr>
   <tr><td>Service starts then stops; no log file</td><td>Service account cannot read the folder or write <code>logs</code></td><td>Reinstall with the installer (it sets permissions), or repeat 9.2. Check Event Viewer &gt; Windows Logs &gt; Application</td></tr>
-  <tr><td>Error 1053 when starting</td><td>Exe path wrong, or files missing</td><td>Check with <code>sc.exe qc VSOL-OLT1</code>; run section 8 to see the error</td></tr>
+  <tr><td>Error 1053 when starting</td><td>Exe path wrong, or files missing</td><td>Check with <code>sc.exe qc VSOL-SNMP-Collector</code>; run section 8 to see the error</td></tr>
   <tr><td>Error 1069 (logon failure) when starting</td><td>Wrong password for a <code>DOMAIN\user</code> account, or the password changed</td><td>Reinstall: <code>uninstall-service.cmd</code>, then <code>install-service.cmd</code> with the same <code>-Account</code></td></tr>
   <tr><td>Installer: <code>Run this in an elevated prompt</code></td><td>Prompt not run as Administrator</td><td>Right-click Command Prompt or PowerShell &gt; Run as administrator</td></tr>
   <tr><td>Installer: <code>Check failed: the database or OLT check failed</code></td><td>Lines above it say which: database login, schema not deployed, or OLT not answering</td><td>Fix and run again with <code>-Reconfigure</code> to re-enter values, or <code>-SkipValidation</code> to install anyway</td></tr>
   <tr><td>Installer: <code>Service ... already exists</code></td><td>Installed before</td><td>Run <code>uninstall-service.cmd -ServiceName ...</code> first</td></tr>
+  <tr><td>Installer: <code>Setting the account failed ... 1057</code></td><td>Installer version from before the fix (it gave the virtual account an empty password)</td><td>Use the current <code>install-service.ps1</code> from a new publish. The failed attempt removes its service; run the same command again</td></tr>
+  <tr><td>Installer or sc.exe: <code>marked for deletion</code> (1072)</td><td>services.msc or Event Viewer still holds the removed service</td><td>Close them and run the command again</td></tr>
+  <tr><td><code>Test e-mail failed ... No such host is known</code></td><td><code>SmtpEmail:Host</code> misspelled or not reachable</td><td>Check the name, for example <code>smtp.gmail.com</code> (not <code>stmp</code>)</td></tr>
+  <tr><td><code>Test e-mail failed ... 5.7.0 Authentication Required</code> or <code>Username and Password not accepted</code></td><td>Wrong SMTP login or password; for Gmail, a normal password instead of an App Password</td><td>See section 18.1 (Gmail)</td></tr>
+  <tr><td>No <code>== Sending a test e-mail</code> step in the installer</td><td><code>Notifications:Enabled</code> is <code>false</code></td><td>Set it to <code>true</code> if you want alert e-mails, then <code>Restart-Service</code></td></tr>
   <tr><td>Some ONUs missing</td><td>New ONUs appear on the next poll</td><td>Wait one interval; compare with the OLT web UI ONU list</td></tr>
   <tr><td>No alert e-mails</td><td>E-mail off, wrong SMTP settings, or no new events</td><td>Check <code>Notifications:Enabled</code>; run <code>--test-email</code>; check <code>LastError</code> in <code>SnmpNotifications</code></td></tr>
   <tr><td><code>Could not find stored procedure 'dbo.usp_SnmpGetPendingNotifications'</code></td><td>Database not updated</td><td>Repeat step 3.1</td></tr>
 </table>
 
-<h2>15. Adding another OLT</h2>
-<p>Each OLT gets its own copy of the collector:</p>
-<ol>
-  <li>Copy the publish folder to a new folder, for example <code>C:\Services\VSOL-OLT2</code>.</li>
-  <li>Run the installer there with a new service name, instance name and IP:
-  <pre><code>cd C:\Services\VSOL-OLT2
-.\install-service.cmd -ServiceName VSOL-OLT2 -InstanceName olt2 -OltIp &lt;new OLT IP&gt; -Start</code></pre></li>
-</ol>
+<h2>15. OLTs to poll (SNMPDevices) and adding another OLT</h2>
+<p>The OLTs are listed in <code>appsettings.json</code> under <code>SNMPDevices</code>. One service polls all of them. To add an
+OLT, add an entry (copy an existing one), then <code>Restart-Service VSOL-SNMP-Collector</code>:</p>
+<pre><code>"SNMPDevices": [
+  {
+    "Identifier": "OLT1",
+    "TargetIp": "192.168.111.201",
+    "InstanceName": "vsol-v1600gt-192-168-111-201",
+    "PollingIntervalSeconds": 300
+  },
+  {
+    "Identifier": "OLT2",
+    "TargetIp": "192.168.23.200",
+    "InstanceName": "vsol-V1600GSF-192-168-23-200",
+    "PollingIntervalSeconds": 300
+  }
+]</code></pre>
+<table>
+  <tr><th>Field</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td>Identifier</td><td>(required)</td><td>Short name shown in logs and checks, for example OLT1. Must be unique. (<code>Identifer</code> is also accepted.)</td></tr>
+  <tr><td>TargetIp, Port</td><td>-, 161</td><td>OLT management IP and SNMP port</td></tr>
+  <tr><td>InstanceName</td><td>(required)</td><td>The OLT's name in the database. Must be unique. Changing it later creates a new OLT record, so pick it once.</td></tr>
+  <tr><td>CommunityName</td><td>Snmp:Community</td><td><b>Secret</b>: only in <code>appsettings.Production.json</code>, never in <code>appsettings.json</code> (see below)</td></tr>
+  <tr><td>PollingIntervalSeconds</td><td>300</td><td>Seconds between polls of this OLT</td></tr>
+  <tr><td>TimeoutMs, Retries, MaxRepetitions, MaxResults, MaxDurationSeconds</td><td>5000, 2, 10, 20000, 120</td><td>SNMP limits</td></tr>
+  <tr><td>PollingOnuIndexMode, PollingOnuTableAccess</td><td>PonOnu, Get</td><td>Keep the defaults for VSOL OLTs</td></tr>
+  <tr><td>PollingTableIndexPrefix</td><td>auto</td><td>Detects V1600GT (<code>0.pon.onu</code>) or V1600GS (<code>pon.onu</code>) automatically</td></tr>
+  <tr><td>PollingIfNamePattern</td><td>both models</td><td>Reads PON/ONU numbers from interface names; the default handles V1600GT and V1600GS</td></tr>
+  <tr><td>Enabled</td><td>true</td><td><code>false</code> skips the OLT without deleting its entry</td></tr>
+</table>
+<p><b>Community:</b> <code>Snmp:Community</code> in <code>appsettings.Production.json</code> is used for every OLT. If one OLT uses a
+different community, add it in <code>appsettings.Production.json</code> at the <b>same position</b> as in <code>appsettings.json</code>
+(empty braces for OLTs that use the shared one):</p>
+<pre><code>"SNMPDevices": [ { }, { "CommunityName": "&lt;OLT2 community&gt;" } ]</code></pre>
+<p>Check the list with <code>.\VSOL.SNMP.Worker.exe --validate</code>: it checks every OLT and ends with
+<code>Checked 2 devices: 2 OK, 0 failed</code>. The log file is <code>logs\vsol-snmp-collector-&lt;date&gt;.log</code>; each line
+shows which OLT it is about.</p>
 <div class="note">For a different OLT model or firmware, run the Discovery tool against it first and check the OID mappings.</div>
+<h3>15.1 VSOL V1600GS</h3>
+<p>A V1600GS uses the same OIDs as the V1600GT but names its ONU interfaces <code>GPON01ONU7 &lt;name&gt;</code> and indexes
+its ONU tables without the leading <code>0</code>. If a poll shows <code>ONU 0</code> on a V1600GS, change these two lines in
+that folder's <code>appsettings.json</code> (section <code>Polling</code>) and start it again:</p>
+<pre><code>"TableIndexPrefix": "",
+"IfNamePattern": "^GPON(?:\\d+/(?&lt;pon&gt;\\d+)(?::(?&lt;onu&gt;\\d+))?|\\d(?&lt;pon&gt;\\d+)ONU(?&lt;onu&gt;\\d+)(?:\\s.*)?)$"</code></pre>
+<p>The model is shown as <code>sysDescr</code> in the first poll and in <code>vw_SnmpOltStatus</code>. Details: <code>OID_MAPPING.md</code>.</p>
 
 <h2>16. Running on the development PC (user-secrets)</h2>
 <p>On the dev PC the secrets come from .NET user-secrets, not from <code>appsettings.Production.json</code>. They are stored in
@@ -471,8 +556,11 @@ dotnet run --project VSOL.SNMP.Discovery    # SNMP walk / search menu</code></pr
   <li>Database deployed (step 3.1)</li>
   <li>Login <code>svc_vsol_snmp_collector</code> created and in role SnmpCollector (step 3.2)</li>
   <li>Tests pass and publish done (step 4)</li>
-  <li>Files copied to <code>C:\Services\VSOL-OLT1</code> (step 5)</li>
-  <li><code>install-service.cmd -ServiceName VSOL-OLT1 -Start</code> finished with <code>== Done</code> (step 6)</li>
+  <li>Files copied to <code>C:\Services\VSOL-SNMP-Collector</code> (step 5)</li>
+  <li><code>&lt;...&gt;</code> values in <code>appsettings.Production.json</code> replaced, or left for the installer to ask (step 7.1)</li>
+  <li><code>.\VSOL.SNMP.Worker.exe --validate</code> shows <code>Configuration OK</code> (step 8.1)</li>
+  <li>Optional: a manual run shows <code>finished: Success</code>, then Ctrl+C (step 8.3)</li>
+  <li><code>install-service.cmd -ServiceName VSOL-SNMP-Collector -Start</code> finished with <code>== Done</code> (step 6)</li>
   <li>Service running, log shows Success, <code>vw_SnmpOnuStatus</code> lists 17 ONUs (step 10)</li>
   <li>Optional: e-mail alerts configured and <code>--test-email</code> received (section 18)</li>
 </ul>
@@ -509,11 +597,25 @@ the SMTP server, port, login, password, sender and recipients, turns e-mail on a
   "EnableSsl": true,
   "FromName": "SanShare"
 }</code></pre>
+<p><b>Gmail</b> (tested):</p>
+<pre><code>"SmtpEmail": {
+  "Host": "smtp.gmail.com",
+  "Port": 587,
+  "EnableSsl": true,
+  "Username": "youraccount@gmail.com",
+  "Password": "&lt;16-character App Password, no spaces&gt;",
+  "FromEmail": "youraccount@gmail.com"
+}</code></pre>
+<ul>
+  <li>Use an <b>App Password</b>, not the normal Gmail password: turn on 2-Step Verification on the Google account, then create
+  one at <code>https://myaccount.google.com/apppasswords</code>.</li>
+  <li><code>Username</code> and <code>FromEmail</code> are the full Gmail address; Gmail replaces any other sender address.</li>
+</ul>
 <p>Remove a type from <code>AlertTypes</code> to stop e-mails for it. For example, remove <code>OnuOffline</code> if customers often
 switch their ONU off at night. The alert is still recorded in the database.</p>
 
 <h3>18.2 Send a test e-mail</h3>
-<pre><code>cd C:\Services\VSOL-OLT1
+<pre><code>cd C:\Services\VSOL-SNMP-Collector
 .\VSOL.SNMP.Worker.exe --test-email</code></pre>
 <table>
   <tr><th>Result</th><th>Meaning</th></tr>
@@ -521,7 +623,7 @@ switch their ONU off at night. The alert is still recorded in the database.</p>
   <tr><td><code>Configuration error: ...</code> (exit code 2)</td><td>A setting is missing, for example Host, FromEmail or Recipients</td></tr>
   <tr><td><code>Test e-mail failed ...</code> (exit code 1)</td><td>The SMTP server refused or could not be reached. The log shows the server's reply, for example wrong password</td></tr>
 </table>
-<p>Then restart the service: <code>Restart-Service VSOL-OLT1</code>. The log shows
+<p>Then restart the service: <code>Restart-Service VSOL-SNMP-Collector</code>. The log shows
 <code>E-mail notifications on: ...</code> at start, and <code>E-mailed N notifications ...</code> each time it sends.</p>
 
 <h3>18.3 Other settings</h3>

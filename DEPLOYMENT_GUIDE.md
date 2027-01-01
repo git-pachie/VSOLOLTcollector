@@ -1,6 +1,7 @@
 # Deployment guide — VSOL SNMP Collector
 
-One collector instance polls one OLT. For more OLTs, install more instances, each with its own folder, settings and
+One collector service polls every OLT listed in `SNMPDevices` in `appsettings.json` (see section 9). Older
+configurations with a single `Snmp`/`Polling` OLT still work. Previously each OLT needed its own folder, settings and
 service name.
 
 ## 1. Prerequisites
@@ -18,6 +19,11 @@ From the solution folder, on a machine that can reach SQL Server:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Database\Deployment\Deploy-Database.ps1 -ConnectionString "<connection string>"
 ```
+
+Alternative without PowerShell: run `Database\Deployment\VSOL-SNMP-Database.sql` (the complete schema in one file) in
+SSMS with the target database selected, or `sqlcmd -S <server> -d SNMPDB -E -b -i VSOL-SNMP-Database.sql`. It is
+idempotent and refuses to run in a system database. Rebuild it with `Database\Deployment\Build-FullScript.ps1` after
+changing any file under `Database\`.
 
 `-ExecutionPolicy Bypass` applies to that one process only. Without `-ConnectionString` the script uses the development
 connection string from user-secrets. The script can be re-run after upgrades; it never drops tables or deletes data.
@@ -54,7 +60,7 @@ Edit `appsettings.json` in the publish folder, or add `appsettings.Production.js
 | Alerts:LowRxPowerDbm, HighRxPowerDbm | Rx power alert thresholds |
 | Notifications:Enabled, Recipients, AlertTypes | E-mail alerts (off by default); recipients; which alert types to e-mail (empty = all) |
 | Notifications:CheckIntervalSeconds, RetryMinutes, MaxAgeHours | Outbox check interval, wait after an SMTP failure, maximum event age to send |
-| SmtpEmail:Host, Port, EnableSsl, FromEmail, FromName, TimeoutSeconds | SMTP server (port 587 with STARTTLS; 465 is not supported) |
+| SmtpEmail:Host, Port, EnableSsl, FromEmail, FromName, TimeoutSeconds | SMTP server (port 587 with STARTTLS; 465 is not supported). Gmail: `smtp.gmail.com`, 587, App Password |
 | SmtpEmail:Username, Password | SMTP login: a secret, keep it out of git (environment variables `VSOL_SmtpEmail__Username`, `VSOL_SmtpEmail__Password`, or a server-only appsettings.Production.json) |
 
 Check SMTP settings with `VSOL.SNMP.Worker.exe --test-email` (sends one e-mail to the recipients and exits; 0 = sent).
@@ -124,6 +130,28 @@ SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY PonIndex, OnuIndex;
 Measured on the V1600GT (2 PON, 17 ONUs): about 61 SNMP requests and 55 seconds per poll. The OLT answers ONU tables
 slowly (about 1 s per request), so keep the interval at 300 s or more.
 
+### Run manually (without a service)
+
+From the install or publish folder (Administrator PowerShell once the service is installed):
+
+| Command | Does |
+|---|---|
+| `.\VSOL.SNMP.Worker.exe --validate` | Checks settings, database and OLT; exit 0 OK, 2 setting, 3 database/OLT |
+| `.\VSOL.SNMP.Worker.exe --test-email` | Sends one test e-mail |
+| `.\VSOL.SNMP.Worker.exe` | Collects in the console until Ctrl+C |
+| `$env:VSOL_Polling__IntervalSeconds = "60"` before it | Polls every minute (testing) |
+
+Stop the service first if it is installed (`Stop-Service VSOL-OLT1`), so the same OLT is not polled twice.
+
+### Common installer and e-mail errors
+
+| Error | Fix |
+|---|---|
+| `Setting the account failed ... 1057` | Installer from before the virtual-account fix; use the current `install-service.ps1` and run it again |
+| `marked for deletion` (1072) | Close services.msc / Event Viewer and run again |
+| `No such host is known` on `--test-email` | `SmtpEmail:Host` misspelled (for example `stmp.gmail.com`) |
+| `5.7.0 Authentication Required` | Gmail needs an App Password (2-Step Verification on), full address as `Username` and `FromEmail` |
+
 ## 7. Behaviour on failures
 
 | Failure | Behaviour |
@@ -140,10 +168,28 @@ Copy the new files over the folder without touching the settings file, for examp
 `robocopy <new publish folder> <install folder> /E /XF appsettings.Production.json` (not `/MIR`). Every publish
 folder contains the placeholder `appsettings.Production.json`; copying it over an install replaces the real settings.
 
+Order: stop the service, run `VSOL-SNMP-Database.sql` (or `Deploy-Database.ps1`) if the database changed, copy the
+files as above, start the service.
 
-Stop the service, redeploy the database scripts, publish over the folder (keep your `appsettings.Production.json`), start the service.
+## 9. More OLTs (SNMPDevices)
 
-## 9. More OLTs
+Add an entry to `SNMPDevices` in `appsettings.json` and restart the service. Each entry:
 
-Repeat steps 3–5 with a new folder, `Polling:InstanceName`, `Snmp:TargetIp`, service name and environment values.
+| Field | Default | Meaning |
+|---|---|---|
+| `Identifier` (or `Identifer`) | required | Short unique name used in logs and checks |
+| `TargetIp`, `Port` | -, 161 | OLT address |
+| `InstanceName` | required | Unique OLT name in the database (changing it creates a new OLT record) |
+| `CommunityName` | `Snmp:Community` | Secret: only in appsettings.Production.json or user-secrets, at the same array position |
+| `PollingIntervalSeconds` | 300 | Poll interval for this OLT |
+| `TimeoutMs`, `Retries`, `MaxRepetitions`, `MaxResults`, `MaxDurationSeconds` | 5000, 2, 10, 20000, 120 | SNMP limits |
+| `PollingOnuIndexMode`, `PollingOnuTableAccess`, `PollingTableIndexPrefix`, `PollingIfNamePattern` | PonOnu, Get, auto, both models | Keep the defaults for V1600GT/V1600GS |
+| `Enabled` | true | `false` skips the OLT |
+
+Per-OLT community in appsettings.Production.json (empty braces for OLTs that use the shared `Snmp:Community`):
+`"SNMPDevices": [ { }, { "CommunityName": "<OLT2 community>" } ]`. In development:
+`dotnet user-secrets set "SNMPDevices:1:CommunityName" "<OLT2 community>" --project VSOL.SNMP.Worker`.
+
+`--validate` checks every OLT (`Checked N devices: N OK, 0 failed`). The log file is
+`logs\vsol-snmp-collector-<date>.log` (`Logging:FileName`); each line names the OLT.
 OID mappings are firmware-specific: run the Discovery tool against each new OLT model or firmware before enabling mappings.

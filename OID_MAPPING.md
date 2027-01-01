@@ -15,6 +15,33 @@ Index formats:
 - ONU tables `1.3.6.1.4.1.37950.1.1.6.1.1.<table>.1.<column>.0.<pon>.<onu>` (`Polling:TableIndexPrefix = "0"`).
 - IF-MIB `ifIndex`, resolved through `ifName`: `GPON0/<pon>` is a PON port, `GPON0/<pon>:<onu>` an ONU.
 
+## Other model: VSOL V1600GS (HW V3.1.1, FW V1.1.5)
+
+Checked on 2027-01-01 against a second OLT (1 PON port, 53 ONUs) with read-only GETs and walks. The same OIDs
+work; only the ONU index and the ONU interface names differ. Use these two settings in that instance's
+`appsettings.json`:
+
+```json
+"TableIndexPrefix": "",
+"IfNamePattern": "^GPON(?:\\d+/(?<pon>\\d+)(?::(?<onu>\\d+))?|\\d(?<pon>\\d+)ONU(?<onu>\\d+)(?:\\s.*)?)$"
+```
+
+The pattern accepts both models, so it is also safe on a V1600GT; `TableIndexPrefix` must match the model.
+
+| Item | V1600GT | V1600GS |
+|---|---|---|
+| sysDescr | V1600GT | V1600GS |
+| sysObjectID | 1.3.6.1.4.1.37950.1.1.5.10.14.1 | 1.3.6.1.4.1.37950.1.1.5.10.14.1 (same) |
+| PON port ifName | `GPON0/1` | `GPON0/1` |
+| ONU ifName | `GPON0/1:7` | `GPON01ONU7 <ONU name>` (PON 1, ONU 7, then the ONU name) |
+| ONU table index | `0.<pon>.<onu>` (`TableIndexPrefix "0"`) | `<pon>.<onu>` (`TableIndexPrefix ""`); `0.<pon>.<onu>` returns noSuchInstance |
+| ONU tables `…6.1.1.2.1.*`, `…3.1.*`, `…4.1.*` | present | present, same columns (checked for ONU 1/1 and 1/2: vendor, model, versions, serial, auth info, name, last disconnect reason, temperature, voltage, bias, Tx, Rx) |
+| OLT scalars `…5.10.12.5.4/5/7/8.0` | firmware, hardware, MAC, uptime | same meaning (V1.1.5, V3.1.1, MAC, "74 Days …") |
+| `…5.10.12.5.9.0` | 59 | 35 (still unconfirmed) |
+
+Values checked by GET only. Before relying on them, compare Rx/Tx and Online/Offline for a few ONUs with the
+V1600GS web UI, as was done for the V1600GT.
+
 ## OLT
 
 | Property | OID | Data Type | Raw Value | Conversion | Unit | Validation Status |

@@ -21,5 +21,6 @@
     <ProjectReference Include="..\VSOL.SNMP.Core\VSOL.SNMP.Core.csproj" />
     <ProjectReference Include="..\VSOL.SNMP.Infrastructure\VSOL.SNMP.Infrastructure.csproj" />
     <ProjectReference Include="..\VSOL.SNMP.Discovery\VSOL.SNMP.Discovery.csproj" />
+    <ProjectReference Include="..\VSOL.SNMP.Worker\VSOL.SNMP.Worker.csproj" />
   </ItemGroup>
 </Project>

@@ -191,6 +191,76 @@ public class CollectorTests
         Assert.Contains(data.Errors, e => e.Contains("Onu.RxPowerDbm 2/1"));
     }
 
+    /// <summary>V1600GS shape: ONU tables indexed pon.onu (no leading 0), ONU ifName "GPON01ONU&lt;n&gt; &lt;name&gt;".</summary>
+    private static FakeTransport V1600GS() => new(
+        ("1.3.6.1.2.1.1.1.0", new OctetString("V1600GS")),
+        ($"{Rx}.1.1", new OctetString("-20.65")),
+        ($"{Rx}.1.2", new OctetString("-27.45")),
+        ($"{Sn}.1.1", new OctetString("ZICG12345678")),
+        ($"{Sn}.1.2", new OctetString("HWTC076c09bf")),
+        ($"{SnmpOltCollector.IfNameOid}.1", new OctetString("GE0/1")),
+        ($"{SnmpOltCollector.IfNameOid}.4", new OctetString("GPON0/1")),
+        ($"{SnmpOltCollector.IfNameOid}.7", new OctetString("GPON01ONU1 G_area_customer")),
+        ($"{SnmpOltCollector.IfNameOid}.8", new OctetString("GPON01ONU2 G_area_other")),
+        ($"{IfOper}.4", new Integer32(1)),
+        ($"{IfOper}.7", new Integer32(1)),
+        ($"{IfOper}.8", new Integer32(2)));
+
+    private static PollingOptions AutoGet() => new() { InstanceName = "t", OnuTableAccess = OnuTableAccess.Get }; // defaults: auto prefix, both name styles
+
+    [Fact]
+    public async Task Auto_prefix_reads_a_V1600GS_with_pon_onu_index_and_its_interface_names()
+    {
+        var agent = V1600GS();
+        var collector = new SnmpOltCollector(agent, Walk, OnuMappings(), AutoGet());
+
+        var data = await collector.CollectAsync(CancellationToken.None);
+
+        Assert.True(data.Onu!.Success);
+        var rows = data.Onu.Rows.OrderBy(r => r.OnuIndex).ToList();
+        Assert.Equal(["1.1", "1.2"], rows.Select(r => r.IndexKey));
+        Assert.Equal("ZICG12345678", rows[0].SerialNumber);
+        Assert.Equal(-27.45m, rows[1].Values["RxPowerDbm"].Number);
+        Assert.Equal("Offline", rows[1].Values["Status"].Text);
+        Assert.Equal(1 + 1 + 2, agent.GetRequests); // OLT scalar + one detection GET + one GET per ONU
+
+        var before = agent.GetRequests;
+        await collector.CollectAsync(CancellationToken.None);
+        Assert.Equal(1 + 2, agent.GetRequests - before); // detection is not repeated on the next poll
+    }
+
+    [Fact]
+    public async Task Auto_prefix_reads_a_V1600GT_with_0_pon_onu_index()
+    {
+        var agent = OltHidingPon2();
+        var data = await new SnmpOltCollector(agent, Walk, OnuMappings(), AutoGet()).CollectAsync(CancellationToken.None);
+
+        var rows = data.Onu!.Rows.OrderBy(r => r.PonIndex).ThenBy(r => r.OnuIndex).ToList();
+        Assert.Equal(["1.1", "2.1", "2.2"], rows.Select(r => r.IndexKey));
+        Assert.Equal("YHTCBA1F54B0", rows[1].SerialNumber);
+        Assert.Equal(-4.11m, rows[1].Values["RxPowerDbm"].Number);
+    }
+
+    [Fact]
+    public async Task Auto_prefix_in_walk_mode_accepts_both_styles_and_drops_the_V1600GT_header_row()
+    {
+        var gt = await new SnmpOltCollector(Olt(), Walk, Mappings(), new PollingOptions { InstanceName = "t" }).CollectAsync(CancellationToken.None);
+        Assert.Equal(["1.1", "1.2", "2.1"], gt.Onu!.Rows.Select(o => o.IndexKey).OrderBy(k => k));
+        Assert.Equal("MHEGE971C0E9", gt.Onu.Rows.Single(o => o.IndexKey == "1.1").SerialNumber);
+
+        var gs = await new SnmpOltCollector(V1600GS(), Walk, OnuMappings(), new PollingOptions { InstanceName = "t" }).CollectAsync(CancellationToken.None);
+        Assert.Equal(["1.1", "1.2"], gs.Onu!.Rows.Select(o => o.IndexKey).OrderBy(k => k));
+        Assert.Equal(-20.65m, gs.Onu.Rows.Single(o => o.IndexKey == "1.1").Values["RxPowerDbm"].Number);
+    }
+
+    [Fact]
+    public void TableIndexPrefix_accepts_auto()
+    {
+        Assert.Empty(new PollingOptions { InstanceName = "t", TableIndexPrefix = "auto" }.Validate());
+        Assert.Empty(new PollingOptions { InstanceName = "t", TableIndexPrefix = "0" }.Validate());
+        Assert.NotEmpty(new PollingOptions { InstanceName = "t", TableIndexPrefix = "x" }.Validate());
+    }
+
     private sealed class UnreachableTransport : ISnmpTransport
     {
         public IList<Variable> GetMany(IList<ObjectIdentifier> oids) => throw new SocketException();

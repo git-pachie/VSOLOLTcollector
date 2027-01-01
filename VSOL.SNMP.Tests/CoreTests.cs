@@ -249,9 +249,12 @@ public class OidMappingValidatorTests
         var mappings = config.GetSection("OidMappings").Get<List<OidMapping>>()!;
         Assert.NotEmpty(mappings);
         Assert.Empty(OidMappingValidator.Validate(mappings));
-        var polling = config.GetSection("Polling").Get<PollingOptions>()!;
-        Assert.Empty(polling.Validate());
-        Assert.Null(config["Snmp:Community"]); // never in appsettings.json
+        // Devices are valid; the only expected error is the community, which must never be in appsettings.json.
+        var (devices, errors) = VSOL.SNMP.Worker.DeviceConfiguration.Load(config);
+        Assert.Equal(["OLT1", "OLT2"], devices.Select(d => d.Name));
+        Assert.All(errors, e => Assert.Contains("Community is not set", e));
+        Assert.All(config.GetSection("SNMPDevices").GetChildren(), d => Assert.Null(d["CommunityName"]));
+        Assert.Null(config["Snmp:Community"]);
         Assert.Null(config.GetConnectionString("SnmpDb"));
     }
 }

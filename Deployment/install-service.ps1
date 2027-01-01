@@ -172,13 +172,38 @@ function Read-Settings {
     if (Test-Path $SettingsPath) { Get-Content $SettingsPath -Raw | ConvertFrom-Json } else { $null }
 }
 
+# OLTs listed in appsettings.json "SNMPDevices" (empty for older single-OLT configurations).
+function Get-Devices {
+    $app = Get-Content (Join-Path $Root 'appsettings.json') -Raw | ConvertFrom-Json
+    @($app.SNMPDevices | Where-Object { $_ -and $_.Enabled -ne $false })
+}
+
+# True when at least one device has no CommunityName of its own (in appsettings.json or, same position,
+# in appsettings.Production.json), so the shared Snmp:Community is needed.
+function Test-NeedsSharedCommunity($file) {
+    $app = Get-Content (Join-Path $Root 'appsettings.json') -Raw | ConvertFrom-Json
+    $all = @($app.SNMPDevices)
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        if ($all[$i].Enabled -eq $false) { continue }
+        $own = $all[$i].CommunityName
+        if (-not $own -and $file -and $file.SNMPDevices -and $i -lt @($file.SNMPDevices).Count) { $own = @($file.SNMPDevices)[$i].CommunityName }
+        if (-not $own -or (Test-Placeholder $own)) { return $true }
+    }
+    $false
+}
+
 # Settings that still need a value before the service can run (same rules as the Worker's placeholder check).
 function Get-MissingSettings($file) {
     if (-not $file) { return @('(file missing)') }
     $missing = @()
-    if (-not $file.Polling.InstanceName -or (Test-Placeholder $file.Polling.InstanceName)) { $missing += 'Polling:InstanceName' }
-    if (-not $file.Snmp.TargetIp -or (Test-Placeholder $file.Snmp.TargetIp)) { $missing += 'Snmp:TargetIp' }
-    if (-not $file.Snmp.Community -or (Test-Placeholder $file.Snmp.Community)) { $missing += 'Snmp:Community' }
+    if ((Get-Devices).Count -gt 0) {
+        # OLT addresses and names are in appsettings.json; only the community may be needed here.
+        if ((Test-NeedsSharedCommunity $file) -and (-not $file.Snmp.Community -or (Test-Placeholder $file.Snmp.Community))) { $missing += 'Snmp:Community' }
+    } else {
+        if (-not $file.Polling.InstanceName -or (Test-Placeholder $file.Polling.InstanceName)) { $missing += 'Polling:InstanceName' }
+        if (-not $file.Snmp.TargetIp -or (Test-Placeholder $file.Snmp.TargetIp)) { $missing += 'Snmp:TargetIp' }
+        if (-not $file.Snmp.Community -or (Test-Placeholder $file.Snmp.Community)) { $missing += 'Snmp:Community' }
+    }
     if (-not $file.ConnectionStrings.SnmpDb -or (Test-Placeholder $file.ConnectionStrings.SnmpDb)) { $missing += 'ConnectionStrings:SnmpDb' }
     if ($file.Notifications.Enabled) {
         foreach ($key in 'Host', 'Username', 'Password', 'FromEmail') {
@@ -223,33 +248,47 @@ function New-ConnectionString($existing) {
 # and only what is still missing or a <...> placeholder is asked for.
 function New-ProductionSettings($file) {
     $defaults = Get-Content (Join-Path $Root 'appsettings.json') -Raw | ConvertFrom-Json
+    $devices = @(Get-Devices)
 
-    $instance = $InstanceName
-    if (-not $instance) { $instance = Get-Filled $file.Polling.InstanceName }
-    if (-not $instance) { $instance = Read-Value 'Instance name (unique per OLT)' $defaults.Polling.InstanceName -Required }
-    Write-Host "  Instance: $instance"
-
-    $ip = $OltIp
-    if (-not $ip) { $ip = Get-Filled $file.Snmp.TargetIp }
-    while (-not $ip -or -not [Net.IPAddress]::TryParse($ip, [ref]$null)) {
-        if ($ip) { Write-Host "  '$ip' is not an IP address." -ForegroundColor Yellow }
-        $ip = Read-Value 'OLT IP address' $defaults.Snmp.TargetIp -Required
+    $settings = [ordered]@{
+        _Instructions = 'Server-only settings written by install-service.cmd. Edit as Administrator, then Restart-Service. Never commit this file.'
     }
-    Write-Host "  OLT IP: $ip"
 
-    $community = Get-Filled $file.Snmp.Community
-    if (-not $community) { $community = Read-Secret 'SNMP read-only community (hidden)' }
+    if ($devices.Count -gt 0) {
+        # Several OLTs in one service: addresses and names come from appsettings.json SNMPDevices.
+        if ($InstanceName -or $OltIp) { Write-Host '  -InstanceName and -OltIp are ignored: the OLTs are listed in appsettings.json (SNMPDevices).' -ForegroundColor Yellow }
+        foreach ($d in $devices) {
+            $name = if ($d.Identifier) { $d.Identifier } elseif ($d.Identifer) { $d.Identifer } else { $d.InstanceName }
+            Write-Host "  OLT: $name  $($d.TargetIp)  ($($d.InstanceName))"
+        }
+        $community = Get-Filled $file.Snmp.Community
+        if (-not $community -and (Test-NeedsSharedCommunity $file)) { $community = Read-Secret 'SNMP read-only community for the OLTs (hidden)' }
+        if ($community) { $settings.Snmp = [ordered]@{ Community = $community } }
+        if ($file.SNMPDevices) { $settings.SNMPDevices = @($file.SNMPDevices) }   # per-OLT communities, kept as they are
+    } else {
+        $instance = $InstanceName
+        if (-not $instance) { $instance = Get-Filled $file.Polling.InstanceName }
+        if (-not $instance) { $instance = Read-Value 'Instance name (unique per OLT)' $defaults.Polling.InstanceName -Required }
+        Write-Host "  Instance: $instance"
+
+        $ip = $OltIp
+        if (-not $ip) { $ip = Get-Filled $file.Snmp.TargetIp }
+        while (-not $ip -or -not [Net.IPAddress]::TryParse($ip, [ref]$null)) {
+            if ($ip) { Write-Host "  '$ip' is not an IP address." -ForegroundColor Yellow }
+            $ip = Read-Value 'OLT IP address' $defaults.Snmp.TargetIp -Required
+        }
+        Write-Host "  OLT IP: $ip"
+
+        $community = Get-Filled $file.Snmp.Community
+        if (-not $community) { $community = Read-Secret 'SNMP read-only community (hidden)' }
+        $settings.Polling = [ordered]@{ InstanceName = $instance }
+        $settings.Snmp = [ordered]@{ TargetIp = $ip; Community = $community }
+    }
 
     $connection = Get-Filled $file.ConnectionStrings.SnmpDb
     if ($connection -and -not ($SqlServer -or $SqlUser -or $WindowsAuth)) { Write-Host '  SQL: connection string from the file' }
     else { $connection = New-ConnectionString $file.ConnectionStrings.SnmpDb }
-
-    $settings = [ordered]@{
-        _Instructions     = 'Server-only settings written by install-service.cmd. Edit as Administrator, then Restart-Service. Never commit this file.'
-        Polling           = [ordered]@{ InstanceName = $instance }
-        Snmp              = [ordered]@{ TargetIp = $ip; Community = $community }
-        ConnectionStrings = [ordered]@{ SnmpDb = $connection }
-    }
+    $settings.ConnectionStrings = [ordered]@{ SnmpDb = $connection }
 
     $emailOn = $Email -or ($UseExisting -and $file.Notifications.Enabled)
     if (-not $emailOn) { $emailOn = (Read-Value 'Set up e-mail alerts now? (y/N)' 'N') -match '^[Yy]' }
@@ -348,8 +387,9 @@ function Install-Collector {
     New-Service @params | Out-Null
     try {
         if ($acct.Kind -in 'Virtual', 'Gmsa' -or ($acct.Kind -eq 'Builtin' -and $acct.Name -ne 'LocalSystem')) {
-            # '""' passes an empty password to sc.exe (these accounts have none).
-            $out = & sc.exe config $ServiceName obj= $acct.Name password= '""' 2>&1
+            # No "password=" argument: sc.exe then passes a NULL password, which virtual accounts and gMSAs require
+            # (an empty string fails with error 1057). LocalService and NetworkService accept NULL too.
+            $out = & sc.exe config $ServiceName obj= $acct.Name 2>&1
             if ($LASTEXITCODE -ne 0) { throw "Setting the account failed: $out" }
         }
         if ($acct.Kind -in 'User', 'Gmsa') { Grant-LogonAsService $acct.Name; Write-Host "  Granted 'Log on as a service' to $($acct.Name)" }

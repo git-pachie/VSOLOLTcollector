@@ -10,31 +10,34 @@ using VSOL.SNMP.Infrastructure.Snmp;
 using VSOL.SNMP.Infrastructure.Sql;
 using VSOL.SNMP.Worker;
 
-// One process polls one OLT. Run separate instances (each with its own settings) for more OLTs.
+// One process polls every OLT in "SNMPDevices" (or the single "Snmp"/"Polling" OLT of older configurations).
 // Content root is the executable's folder so appsettings.json is found whatever the working directory is.
 var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { Args = args, ContentRootPath = AppContext.BaseDirectory });
 builder.Configuration.AddEnvironmentVariables("VSOL_");
 
-var instanceName = builder.Configuration["Polling:InstanceName"];
-var logInstance = string.IsNullOrWhiteSpace(instanceName) ? "unset" : instanceName;
-var logFolder = builder.Configuration["Logging:Folder"] is { Length: > 0 } folder ? folder : Path.Combine(AppContext.BaseDirectory, "logs");
-var logFile = Path.Combine(logFolder, string.Concat(logInstance.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_')) + "-.log");
+var (devices, deviceErrors) = DeviceConfiguration.Load(builder.Configuration);
 
-// Structured logs to console and a daily file per instance (30 files kept). Levels come from "Serilog:MinimumLevel".
+// One daily log file (30 kept). With a single device it is named after that device, as before; with several,
+// Logging:FileName (default "vsol-snmp-collector"). Each line carries the device's instance name.
+var logName = devices.Count == 1 && devices[0].Polling.InstanceName.Length > 0
+    ? devices[0].Polling.InstanceName
+    : builder.Configuration["Logging:FileName"] is { Length: > 0 } configuredName ? configuredName : "vsol-snmp-collector";
+var logFolder = builder.Configuration["Logging:Folder"] is { Length: > 0 } folder ? folder : Path.Combine(AppContext.BaseDirectory, "logs");
+var logFile = Path.Combine(logFolder, string.Concat(logName.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_')) + "-.log");
+
+// Structured logs to console and file. Levels come from "Serilog:MinimumLevel".
 Log.Logger = new LoggerConfiguration()
     .ReadFrom.Configuration(builder.Configuration)
     .Enrich.FromLogContext()
-    .Enrich.WithProperty("Instance", logInstance)
+    .Enrich.WithProperty("Instance", logName)
     .WriteTo.Console(outputTemplate: "[{Timestamp:HH:mm:ss} {Level:u3}] {Message:lj}{NewLine}{Exception}")
     .WriteTo.File(logFile, rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30,
         outputTemplate: "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} [{Level:u3}] [{Instance}] {SourceContext}: {Message:lj}{NewLine}{Exception}")
     .CreateLogger();
 builder.Services.AddSerilog();
 
-builder.Services.AddWindowsService(options => options.ServiceName = $"VSOL SNMP Collector ({instanceName})");
+builder.Services.AddWindowsService(options => options.ServiceName = "VSOL SNMP Collector");
 
-builder.Services.AddOptions<SnmpOptions>().Bind(builder.Configuration.GetSection(SnmpOptions.Section));
-builder.Services.AddOptions<PollingOptions>().Bind(builder.Configuration.GetSection(PollingOptions.Section));
 builder.Services.AddOptions<RetentionOptions>().Bind(builder.Configuration.GetSection(RetentionOptions.Section));
 builder.Services.AddOptions<AlertOptions>().Bind(builder.Configuration.GetSection(AlertOptions.Section));
 builder.Services.AddOptions<NotificationOptions>().Bind(builder.Configuration.GetSection(NotificationOptions.Section));
@@ -43,14 +46,13 @@ builder.Services.AddOptions<NotificationOptions>().Bind(builder.Configuration.Ge
 var testEmail = args.Contains("--test-email", StringComparer.OrdinalIgnoreCase);
 var notifications = builder.Configuration.GetSection(NotificationOptions.Section).Get<NotificationOptions>() ?? new NotificationOptions();
 var smtp = builder.Configuration.GetSection(SmtpEmailOptions.Section).Get<SmtpEmailOptions>() ?? new SmtpEmailOptions();
+var alerts = builder.Configuration.GetSection(AlertOptions.Section).Get<AlertOptions>() ?? new AlertOptions();
 
 var mappings = builder.Configuration.GetSection("OidMappings").Get<List<OidMapping>>() ?? [];
 var connectionString = builder.Configuration.GetConnectionString("SnmpDb");
 
 // Fail fast on configuration errors; messages never include secret values.
-var startupErrors = new List<string>();
-startupErrors.AddRange(builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()?.Validate() ?? new SnmpOptions().Validate());
-startupErrors.AddRange(builder.Configuration.GetSection(PollingOptions.Section).Get<PollingOptions>()?.Validate() ?? new PollingOptions().Validate());
+var startupErrors = new List<string>(deviceErrors);
 startupErrors.AddRange(builder.Configuration.GetSection(RetentionOptions.Section).Get<RetentionOptions>()?.Validate() ?? []);
 startupErrors.AddRange(OidMappingValidator.Validate(mappings));
 if (!mappings.Any(m => m.Enabled && m.Scope == MappingScope.Olt))
@@ -67,7 +69,7 @@ if (notifications.Enabled || testEmail)
     startupErrors.AddRange(smtp.Validate());
 }
 // The shipped appsettings.Production.json has "<...>" placeholders; refuse to run with any still in place.
-startupErrors.AddRange(PlaceholderCheck.Find(builder.Configuration, notifications.Enabled || testEmail));
+startupErrors.AddRange(PlaceholderCheck.Find(builder.Configuration, devices, notifications.Enabled || testEmail));
 if (startupErrors.Count > 0)
 {
     foreach (var error in startupErrors) Log.Error("Configuration error: {Error}", error);
@@ -76,17 +78,21 @@ if (startupErrors.Count > 0)
     return;
 }
 
-builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<IReadOnlyList<OidMapping>>(mappings);
-var managementIp = builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()?.TargetIp ?? "";
+var deviceList = string.Join(", ", devices.Select(d => $"{d.Name} {d.Snmp.TargetIp}"));
 
-// "--validate": configuration is valid; also test the database and the OLT, then exit (0 = all OK, 3 = a check failed).
+// "--validate": configuration is valid; also test the database and every OLT, then exit (0 = all OK, 3 = a check failed).
 if (args.Contains("--validate", StringComparer.OrdinalIgnoreCase))
 {
-    var problems = await StartupChecks.RunAsync(connectionString!, builder.Configuration.GetSection(SnmpOptions.Section).Get<SnmpOptions>()!, Log.Logger);
-    foreach (var problem in problems) Log.Error("Check failed: {Problem}", problem);
-    if (problems.Count == 0) Log.Information("Configuration OK for {Instance}", instanceName);
-    Environment.ExitCode = problems.Count == 0 ? 0 : 3;
+    var failed = 0;
+    foreach (var device in devices)
+    {
+        var problems = await StartupChecks.RunAsync(connectionString!, device.Snmp, Log.Logger.ForContext("Instance", device.Polling.InstanceName));
+        foreach (var problem in problems) Log.Error("Check failed for {Device}: {Problem}", device.Name, problem);
+        if (problems.Count == 0) Log.Information("Configuration OK for {Device} ({Instance})", device.Name, device.Polling.InstanceName);
+        else failed++;
+    }
+    Log.Information("Checked {Count} devices: {Ok} OK, {Failed} failed", devices.Count, devices.Count - failed, failed);
+    Environment.ExitCode = failed == 0 ? 0 : 3;
     await Log.CloseAndFlushAsync();
     return;
 }
@@ -95,7 +101,8 @@ if (testEmail)
 {
     try
     {
-        var message = NotificationComposer.ComposeTest(notifications.SubjectPrefix, instanceName!, managementIp, DateTime.UtcNow, TimeZoneInfo.Local);
+        var label = devices.Count == 1 ? devices[0].Polling.InstanceName : "VSOL SNMP Collector";
+        var message = NotificationComposer.ComposeTest(notifications.SubjectPrefix, label, deviceList, DateTime.UtcNow, TimeZoneInfo.Local);
         await new SmtpEmailSender(smtp).SendAsync(message, notifications.Recipients, CancellationToken.None);
         Log.Information("Test e-mail sent to {Recipients} via {Host}:{Port}", string.Join(", ", notifications.Recipients), smtp.Host, smtp.Port);
     }
@@ -108,45 +115,41 @@ if (testEmail)
     return;
 }
 
+Log.Information("Collector starting for {Count} devices: {Devices}", devices.Count, deviceList);
+
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<IReadOnlyList<OidMapping>>(mappings);
 var repository = new SqlSnmpRepository(connectionString!);
 builder.Services.AddSingleton<ISnmpRepository>(repository);
 builder.Services.AddSingleton<INotificationRepository>(repository);
-builder.Services.AddSingleton<ISnmpTransport>(sp =>
-{
-    var snmp = sp.GetRequiredService<IOptions<SnmpOptions>>().Value;
-    return new SnmpV2cTransport(new IPEndPoint(IPAddress.Parse(snmp.TargetIp), snmp.Port), snmp.Community!, snmp.TimeoutMs);
-});
-builder.Services.AddSingleton<IOltCollector>(sp => new SnmpOltCollector(
-    sp.GetRequiredService<ISnmpTransport>(),
-    sp.GetRequiredService<IOptions<SnmpOptions>>().Value.ToWalkSettings(),
-    mappings,
-    sp.GetRequiredService<IOptions<PollingOptions>>().Value));
-builder.Services.AddSingleton(sp => new PollingCoordinator(
-    sp.GetRequiredService<IOltCollector>(),
-    sp.GetRequiredService<ISnmpRepository>(),
-    sp.GetRequiredService<IOptions<PollingOptions>>().Value,
-    sp.GetRequiredService<IOptions<AlertOptions>>().Value,
-    mappings,
-    sp.GetRequiredService<IOptions<SnmpOptions>>().Value.TargetIp,
-    sp.GetRequiredService<TimeProvider>(),
-    sp.GetRequiredService<ILogger<PollingCoordinator>>()));
 
-builder.Services.AddHostedService<PollingWorker>();
+// One transport, collector, coordinator and polling loop per device. They share the database, mappings and alerts.
+foreach (var device in devices)
+{
+    builder.Services.AddSingleton<IHostedService>(sp =>
+    {
+        var transport = new SnmpV2cTransport(new IPEndPoint(IPAddress.Parse(device.Snmp.TargetIp), device.Snmp.Port), device.Snmp.Community!, device.Snmp.TimeoutMs);
+        var collector = new SnmpOltCollector(transport, device.Snmp.ToWalkSettings(), mappings, device.Polling);
+        var coordinator = new PollingCoordinator(collector, sp.GetRequiredService<ISnmpRepository>(), device.Polling, alerts, mappings,
+            device.Snmp.TargetIp, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<ILogger<PollingCoordinator>>());
+        return new PollingWorker(coordinator, device.Polling, sp.GetRequiredService<ILogger<PollingWorker>>());
+    });
+}
 builder.Services.AddHostedService<RetentionWorker>();
 
 if (notifications.Enabled)
 {
     builder.Services.AddSingleton<IEmailSender>(new SmtpEmailSender(smtp));
-    builder.Services.AddSingleton(sp => new NotificationDispatcher(
+    builder.Services.AddSingleton<IReadOnlyList<NotificationDispatcher>>(sp => devices.Select(device => new NotificationDispatcher(
         sp.GetRequiredService<ISnmpRepository>(),
         sp.GetRequiredService<INotificationRepository>(),
         sp.GetRequiredService<IEmailSender>(),
         sp.GetRequiredService<IOptions<NotificationOptions>>().Value,
-        instanceName!,
-        managementIp,
+        device.Polling.InstanceName,
+        device.Snmp.TargetIp,
         sp.GetRequiredService<TimeProvider>(),
         TimeZoneInfo.Local,
-        sp.GetRequiredService<ILogger<NotificationDispatcher>>()));
+        sp.GetRequiredService<ILogger<NotificationDispatcher>>())).ToList());
     builder.Services.AddHostedService<NotificationWorker>();
 }
 else
