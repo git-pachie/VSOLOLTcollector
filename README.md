@@ -57,17 +57,17 @@ Discovery, Worker and Tests share one user-secrets store (`UserSecretsId` 359419
 dotnet publish .\VSOL.SNMP.Worker -c Release -r win-x64 --self-contained -o C:\temp\VSOL-publish
 
 # Server: copy the folder to its final place, then in an elevated prompt
-cd C:\Services\VSOL-OLT1
-.\install-service.cmd -ServiceName VSOL-OLT1 -Start
+cd C:\WebApps\VSOL-SNMP-Collector
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -Start
 ```
 
-The publish folder includes `appsettings.Production.json` with every section in place and the values to replace in
+One service polls every OLT in `SNMPDevices` (`VSOL.SNMP.Worker\appsettings.json`). The publish folder includes `appsettings.Production.json` with every section in place and the values to replace in
 `<angle brackets>` (SNMP community, SQL password, and the SMTP values if e-mail alerts are used). Edit it first, or
 let the installer ask for the values that are still `<...>`; it keeps what you filled in. The installer then checks
 the database and OLT and creates and starts the service. The collector refuses to start while a needed value is
 still a placeholder. Options include
 `-StartupType Automatic|AutomaticDelayed|Manual|Disabled`, `-Account Virtual|LocalService|NetworkService|LocalSystem|DOMAIN\user|DOMAIN\gmsa$`,
-`-DisplayName` and `-Email`. Remove with `.\uninstall-service.cmd -ServiceName VSOL-OLT1`. Details:
+`-DisplayName` and `-Email`. Remove with `.\uninstall-service.cmd -ServiceName VSOL-SNMP-Collector`. Details:
 `Deployment\VSOL-SNMP-Collector-Installation-Guide.pdf` (section 6) and `DEPLOYMENT_GUIDE.md`.
 
 Database: run `Database\Deployment\VSOL-SNMP-Database.sql` in SSMS with the target database selected (complete,

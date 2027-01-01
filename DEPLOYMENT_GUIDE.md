@@ -79,11 +79,11 @@ The publish folder contains `install-service.cmd` and `uninstall-service.cmd`. C
 then in an elevated prompt:
 
 ```powershell
-cd C:\Services\VSOL-OLT1
-.\install-service.cmd -ServiceName VSOL-OLT1 -Start
+cd C:\WebApps\VSOL-SNMP-Collector
+.\install-service.cmd -ServiceName VSOL-SNMP-Collector -Start
 ```
 
-The installer:
+One service polls every OLT in `SNMPDevices`. The installer:
 
 1. Completes `appsettings.Production.json`. The publish folder ships it with all sections and `<...>` placeholders
    (source: `Deployment\appsettings.Production.json`). Values already filled in are kept, parameters override, and
@@ -97,12 +97,12 @@ The installer:
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `-ServiceName` | VSOL-SNMP-Collector | Service name; one per OLT |
+| `-ServiceName` | VSOL-SNMP-Collector | Service name; one service for all OLTs |
 | `-DisplayName`, `-Description` | standard text | Shown in services.msc |
 | `-StartupType` | Automatic | Automatic, AutomaticDelayed, Manual, Disabled |
 | `-Account` | Virtual | Virtual (`NT SERVICE\<name>`), LocalService, NetworkService, LocalSystem, `DOMAIN\user` (password asked, or `-Credential`), `DOMAIN\gmsa$` |
 | `-Start` | off | Start after installing |
-| `-InstanceName`, `-OltIp` | from appsettings.json | Written to appsettings.Production.json |
+| `-InstanceName`, `-OltIp` | from appsettings.json | Only for an old single-OLT configuration; ignored with `SNMPDevices` |
 | `-SqlServer`, `-Database` (SNMPDB), `-SqlUser` | asked | Connection string; SQL password always asked |
 | `-WindowsAuth` | off | Integrated Security as the service account |
 | `-NoTrustServerCertificate` | off | Require a trusted SQL certificate |
@@ -110,24 +110,25 @@ The installer:
 | `-Reconfigure` | off | Rewrite appsettings.Production.json (old one kept as .bak) |
 | `-SkipValidation` | off | Install even if the database/OLT check fails |
 
-Full help: `Get-Help .\install-service.ps1 -Detailed`. Remove: `.\uninstall-service.cmd -ServiceName VSOL-OLT1`
+Full help: `Get-Help .\install-service.ps1 -Detailed`. Remove: `.\uninstall-service.cmd -ServiceName VSOL-SNMP-Collector`
 (removes only the service; folder, settings, logs and database data stay, so running the installer again reinstalls
 with the same settings).
 
 ## 6. Verify
 
-- Log file: `<publish folder>\logs\<InstanceName>-<date>.log` (daily files, 30 kept). Look for
-  `Poll of <instance> finished: Success`.
+- Log file: `<install folder>\logs\vsol-snmp-collector-<date>.log` (daily files, 30 kept; with a single OLT it is
+  named after that OLT's InstanceName). Look for one `Poll of <instance> finished: Success` line per OLT.
 - Database:
 
 ```sql
-SELECT TOP (10) * FROM dbo.SnmpPollingLogs ORDER BY StartedAtUtc DESC;
+SELECT TOP (10) d.InstanceName, l.StartedAtUtc, l.Outcome, l.PonCount, l.OnuCount
+FROM dbo.SnmpPollingLogs l JOIN dbo.SnmpOltDevices d ON d.OltId = l.OltId ORDER BY l.StartedAtUtc DESC;
 SELECT * FROM dbo.vw_SnmpOltStatus;
-SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY PonIndex, OnuIndex;
+SELECT * FROM dbo.vw_SnmpOnuStatus ORDER BY OltInstanceName, PonIndex, OnuIndex;
 ```
 
-Measured on the V1600GT (2 PON, 17 ONUs): about 61 SNMP requests and 55 seconds per poll. The OLT answers ONU tables
-slowly (about 1 s per request), so keep the interval at 300 s or more.
+Measured with both OLTs polled by one service: V1600GT (2 PON, 17 ONUs) 53 requests, about 41 s; V1600GS (1 PON,
+53 ONUs) 116 requests, about 25 s. The OLTs answer ONU tables slowly, so keep each interval at 300 s or more.
 
 ### Run manually (without a service)
 
@@ -135,12 +136,12 @@ From the install or publish folder (Administrator PowerShell once the service is
 
 | Command | Does |
 |---|---|
-| `.\VSOL.SNMP.Worker.exe --validate` | Checks settings, database and OLT; exit 0 OK, 2 setting, 3 database/OLT |
+| `.\VSOL.SNMP.Worker.exe --validate` | Checks settings, database and every OLT (`Checked N devices: N OK, 0 failed`); exit 0 OK, 2 setting, 3 database/OLT |
 | `.\VSOL.SNMP.Worker.exe --test-email` | Sends one test e-mail |
 | `.\VSOL.SNMP.Worker.exe` | Collects in the console until Ctrl+C |
 | `"PollingIntervalSeconds": 60` for the OLT in appsettings.json | Polls that OLT every minute (testing; set back to 300) |
 
-Stop the service first if it is installed (`Stop-Service VSOL-OLT1`), so the same OLT is not polled twice.
+Stop the service first if it is installed (`Stop-Service VSOL-SNMP-Collector`), so the OLTs are not polled twice.
 
 ### Common installer and e-mail errors
 
